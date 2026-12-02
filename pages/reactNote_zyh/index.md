@@ -600,7 +600,392 @@ jsc: {
 }
 ```
 ## 原理篇
+### Vdom,fiber,diff
+```js
+//vdom
+const React = {
+    createElement(type, props = {}, ...children) {
+        return {
+            type,
+            props: {
+                ...props,
+                children: children.map(child =>
+                    typeof child === 'object'
+                        ? child
+                        : React.createTextElement(child)
+                ),
+            },
+        };
+    },
 
+    createTextElement(text) {
+        return {
+            type: 'TEXT_ELEMENT',
+            props: {
+                nodeValue: text,
+                children: [],
+            },
+        };
+    },
+};
+
+
+// const vdom = React.createElement('div', { id: 1 }, React.createElement('span', null, '小满zs'));
+
+// console.log(vdom)
+
+
+//Fiber 是 React 16 引入的一种新的协调引擎
+let nextUnitOfWork = null; // 下一个工作单元
+let currentRoot = null; // 当前 Fiber 树的根
+let wipRoot = null; // 正在工作的 Fiber 树
+let deletions = null; // 存储需要删除的 Fiber
+
+// Fiber 渲染入口
+function render(element, container) {
+    //wipRoot 表示“正在进行的工作根”，它是 Fiber 架构中渲染任务的起点
+    wipRoot = {
+        dom: container, //渲染目标的 DOM 容器
+        props: {
+            children: [element], //要渲染的元素（例如 React 元素）
+        },
+        alternate: currentRoot,
+        //alternate 是 React Fiber 树中的一个关键概念，用于双缓冲机制（双缓冲 Fiber Tree）。currentRoot 是之前已经渲染过的 Fiber 树的根，wipRoot 是新一轮更新的根 Fiber 节点。
+        //它们通过 alternate 属性相互关联
+        //旧的fiber树
+    };
+    nextUnitOfWork = wipRoot;
+    //nextUnitOfWork 是下一个要执行的工作单元（即 Fiber 节点）。在这里，将其设置为 wipRoot，表示渲染工作从根节点开始
+    deletions = [];
+    //专门用于存放在更新过程中需要删除的节点。在 Fiber 更新机制中，如果某些节点不再需要，就会将它们放入 deletions，
+    //最后在 commitRoot 阶段将它们从 DOM 中删除
+}
+
+// 创建 Fiber 节点
+function createFiber(element, parent) {
+    return {
+        type: element.type,
+        props: element.props,
+        parent,
+        dom: null, // 关联的 DOM 节点
+        child: null, // 子节点
+        sibling: null, // 兄弟节点
+        alternate: null, // 对应的前一次 Fiber 节点
+        effectTag: null, // 'PLACEMENT', 'UPDATE', 'DELETION'
+    };
+}
+
+
+// 创建 DOM 节点
+function createDom(fiber) {
+    const dom =
+        fiber.type === 'TEXT_ELEMENT'
+            ? document.createTextNode('')
+            : document.createElement(fiber.type);
+
+    updateDom(dom, {}, fiber.props);
+    return dom;
+}
+
+// 更新 DOM 节点属性
+function updateDom(dom, prevProps, nextProps) {
+    // 移除旧属性
+    Object.keys(prevProps)
+        .filter(name => name !== 'children')
+        .forEach(name => {
+            dom[name] = '';
+        });
+
+    // 添加新属性
+    Object.keys(nextProps)
+        .filter(name => name !== 'children')
+        .filter(name => prevProps[name] !== nextProps[name])
+        .forEach(name => {
+            dom[name] = nextProps[name];
+        });
+}
+
+// Fiber 调度器
+// 实现将耗时任务拆分成多个小的工作单元
+function workLoop(deadline) {
+    //deadline 表示浏览器空闲时间
+    let shouldYield = false;
+    //是一个标志，用来指示是否需要让出控制权给浏览器。如果时间快用完了，则设为 true，以便及时暂停任务，避免阻塞主线程
+
+    while (nextUnitOfWork && !shouldYield) {
+        nextUnitOfWork = performUnitOfWork(nextUnitOfWork);
+        //performUnitOfWork 是一个函数，它处理当前的工作单元，并返回下一个要执行的工作单元。每次循环会更新 nextUnitOfWork 为下一个工作单元
+        shouldYield = deadline.timeRemaining() < 1;
+        //使用 deadline.timeRemaining() 来检查剩余的空闲时间。如果时间少于 1 毫秒，就设置 shouldYield 为 true，表示没有空闲时间了，就让出控制权
+    }
+
+    if (!nextUnitOfWork && wipRoot) {
+        //当没有下一个工作单元时（nextUnitOfWork 为 null），并且有一个待提交的“工作根”（wipRoot），就会调用 commitRoot() 将最终的结果应用到 DOM 中
+        commitRoot();
+    }
+
+    requestIdleCallback(workLoop);
+    //使用 requestIdleCallback 来安排下一个空闲时间段继续执行 workLoop，让任务在浏览器空闲时继续进行
+}
+//requestIdleCallback 浏览器绘制一帧16ms 空闲的时间去执行的函数 浏览器自动执行 
+//浏览器一帧做些什么
+//1.处理时间的回调click...事件
+//2.处理计时器的回调
+//3.开始帧
+//4.执行requestAnimationFrame 动画的回调
+//5.计算机页面布局计算 合并到主线程
+//6.绘制
+//7.如果此时还有空闲时间，执行requestIdleCallback
+requestIdleCallback(workLoop);
+
+// 执行一个工作单元
+function performUnitOfWork(fiber) {
+    // 如果没有 DOM 节点，为当前 Fiber 创建 DOM 节点
+    if (!fiber.dom) {
+        fiber.dom = createDom(fiber);
+    }
+    //确保每个 Fiber 节点都在内存中有一个对应的 DOM 节点准备好，以便后续在提交阶段更新到实际的 DOM 树中
+
+    // 创建子节点的 Fiber
+    // const vdom = React.createElement('div', { id: 1 }, React.createElement('span', null, '小满zs'));
+    // 子节点在children中
+    const elements = fiber.props.children;
+    reconcileChildren(fiber, elements);
+
+    // 返回下一个工作单元（child, sibling, or parent）
+    if (fiber.child) {
+        return fiber.child;
+    }
+
+    let nextFiber = fiber;
+    while (nextFiber) {
+        if (nextFiber.sibling) {
+            return nextFiber.sibling;
+        }
+        nextFiber = nextFiber.parent;
+    }
+    return null;
+}
+
+// Diff 算法: 将子节点与之前的 Fiber 树进行比较
+function reconcileChildren(wipFiber, elements) {
+    let index = 0;//
+    let oldFiber = wipFiber.alternate && wipFiber.alternate.child; // 旧的 Fiber 树
+    let prevSibling = null;
+
+    while (index < elements.length || oldFiber != null) {
+        const element = elements[index];
+        let newFiber = null;
+
+        // 比较旧 Fiber 和新元素
+        const sameType = oldFiber && element && element.type === oldFiber.type
+
+        //如果是同类型的节点，复用
+        if (sameType) {
+            newFiber = {
+                type: oldFiber.type,
+                props: element.props,
+                dom: oldFiber.dom,
+                parent: wipFiber,
+                alternate: oldFiber,
+                effectTag: 'UPDATE',
+            };
+
+        }
+
+        //如果新节点存在，但类型不同，新增fiber节点
+        if (element && !sameType) {
+            newFiber = createFiber(element, wipFiber);
+            newFiber.effectTag = 'PLACEMENT';
+        }
+
+        //如果旧节点存在，但新节点不存在，删除旧节点
+        if (oldFiber && !sameType) {
+            oldFiber.effectTag = 'DELETION';
+            deletions.push(oldFiber);
+        }
+
+        //移动旧fiber指针到下一个兄弟节点
+        if (oldFiber) {
+            oldFiber = oldFiber.sibling;
+        }
+
+        // 将新fiber节点插入到DOM树中
+        if (index === 0) {
+            //将第一个子节点设置为父节点的子节点
+            wipFiber.child = newFiber;
+        } else if (element) {
+            //将后续子节点作为前一个兄弟节点的兄弟
+            prevSibling.sibling = newFiber;
+        }
+
+        //更新兄弟节点
+        prevSibling = newFiber;
+        index++;
+    }
+}
+
+// 提交更新到 DOM
+function commitRoot() {
+    deletions.forEach(commitWork); // 删除需要删除的 Fiber 节点
+    commitWork(wipRoot.child);
+    currentRoot = wipRoot;
+    wipRoot = null;
+}
+
+// 提交单个 Fiber 节点
+function commitWork(fiber) {
+    if (!fiber) {
+        return;
+    }
+
+    const domParent = fiber.parent.dom;
+
+    if (fiber.effectTag === 'PLACEMENT' && fiber.dom != null) {
+        domParent.appendChild(fiber.dom);
+    } else if (fiber.effectTag === 'UPDATE' && fiber.dom != null) {
+        updateDom(fiber.dom, fiber.alternate.props, fiber.props);
+    } else if (fiber.effectTag === 'DELETION') {
+        domParent.removeChild(fiber.dom);
+    }
+
+    commitWork(fiber.child);
+    commitWork(fiber.sibling);
+}
+
+//测试
+
+// render(React.createElement('h1', null, 'hello world'), document.getElementById('root'));
+
+// 测试用例diff
+
+render(React.createElement('div', { id: 1 }, React.createElement('span', null, 'hello 11')), document.getElementById('root'));
+
+render(React.createElement('div', { id: 1 }, React.createElement('span', null, 'hello 22')), document.getElementById('root'));
+```
+### 迷你 React Fiber 原理与函数拆解笔记
+
+#### 一、 核心设计思想（解决什么问题）
+
+传统的 VDOM 递归渲染一旦开始就无法中断，节点多时会长时间占用主线程，导致页面掉帧卡顿。Fiber 架构的解法分两步：
+
+1. **数据结构链表化**：用 `child`（大儿子）、`sibling`（亲弟弟）、`parent`（老爹）把树拆成链表。只要记住当前停在哪个节点（`nextUnitOfWork`），随时可以暂停和恢复。
+2. **双阶段渲染**：
+   - **Render 阶段（可中断）**：在浏览器空闲时间（`requestIdleCallback`）一点点遍历节点、创建内存 DOM、做 Diff 并贴上增删改标签。**此时页面真实 DOM 纹丝不动**。
+   - **Commit 阶段（不可中断）**：整棵树算完后，一口气同步把贴好标签的改动应用到真实 DOM，避免用户看到渲染了一半的残缺画面。
+
+---
+
+#### 二、 核心黑话与全局状态速查
+
+| 名称 | 含义 | 作用 |
+| :--- | :--- | :--- |
+| **`wipRoot`** | Work In Progress Root（施工中的根） | 正在内存里悄悄构建的新 Fiber 树根节点 |
+| **`currentRoot`** | 当前根 | 已经渲染在屏幕上的旧 Fiber 树根节点 |
+| **`alternate`** | 替身 / 前任指针 | 连接新旧两棵树对应节点的桥梁（`新Fiber.alternate === 旧Fiber`） |
+| **`nextUnitOfWork`** | 下一个工作单元 | 调度指针，永远指向下一个要处理的 Fiber 节点（1 节点 = 1 工作单元） |
+| **`deletions`** | 废纸篓数组 | 存放 Diff 过程中需要被删掉的旧 Fiber 节点 |
+| **`effectTag`** | 副作用标签 | 标记节点在 Commit 阶段要干嘛：`'PLACEMENT'`（增）、`'UPDATE'`（改）、`'DELETION'`（删） |
+
+---
+
+#### 三、 11 个函数按流水线逐一拆解
+
+##### 阶段 1：画图纸（生成虚拟 DOM）
+
+1. **`React.createElement(type, props, ...children)`**
+   - **作用**：把标签名、属性、子元素转换成标准 JS 对象（VDOM）。
+   - **细节**：遇到纯文本/数字类型的子节点时，交给 `createTextElement` 统一包装成对象，保证所有节点结构一致。
+
+2. **`React.createTextElement(text)`**
+   - **作用**：把纯文本包装成 `{ type: 'TEXT_ELEMENT', props: { nodeValue: text, children: [] } }`。
+   - **技巧**：属性名刻意用 `nodeValue`，因为原生 DOM 文本节点正好有 `.nodeValue` 属性，后续 `updateDom` 可直接统一赋值。
+
+---
+
+##### 阶段 2：开工准备与 DOM 工具函数
+
+3. **`render(element, container)`**
+   - **作用**：渲染入口（发令枪）。**不直接操作 DOM**，只负责初始化 `wipRoot`（并把 `alternate` 指向 `currentRoot`）、设置起跑指针 `nextUnitOfWork = wipRoot`、清空 `deletions = []`。
+
+4. **`createFiber(element, parent)`**
+   - **作用**：纯工厂函数。把一张 VDOM 图纸（`element`）转成一个带有 `parent / child / sibling / dom / alternate / effectTag` 字段的 Fiber 任务单。
+
+5. **`createDom(fiber)`**
+   - **作用**：根据 Fiber 类型创建对应的真实 DOM 节点（`createTextNode` 或 `createElement`），并调用 `updateDom` 挂载初始属性。此时 DOM 仅存在于内存中，尚未挂到页面上。
+
+6. **`updateDom(dom, prevProps, nextProps)`**
+   - **作用**：同步属性到真实 DOM（跳过 `children`）。先清空旧属性，再把新属性中发生变化的值赋给 `dom[name]`。
+
+---
+
+##### 阶段 3：核心调度与协调引擎（Render 阶段）
+
+7. **`workLoop(deadline)`**
+   - **作用**：包工头（时间切片调度器），由浏览器空闲时通过 `requestIdleCallback` 自动触发。
+   - **逻辑**：
+     - 只要 `nextUnitOfWork` 有值且浏览器剩余空闲时间 `>= 1ms`，就循环调用 `performUnitOfWork` 处理单个节点。
+     - 时间不够就让出主线程，并预约下一帧继续。
+     - 当 `nextUnitOfWork` 为 `null` 且 `wipRoot` 存在时，说明整棵树算完了，触发 `commitRoot()`。
+
+8. **`performUnitOfWork(fiber)`**
+   - **作用**：执行**当前这 1 个**工作单元，严格干 3 件事：
+     1. 兜底创建当前节点的内存 DOM（`!fiber.dom` 时调 `createDom`）。
+     2. 调用 `reconcileChildren` 对当前节点的**直接子节点**做 Diff 并串成链表。
+     3. 按**深度优先**规则返回下一个要处理的节点：`有 child 返回 child` -> `没 child 找 sibling` -> `没 sibling 往上找 parent.sibling` -> `退到根都没有则返回 null`。
+
+9. **`reconcileChildren(wipFiber, elements)`**
+   - **作用**：对账员（Diff 算法）。将**新图纸的子节点数组（`elements`）**与**旧树对应节点的子节点链表（`wipFiber.alternate.child`）**按位置同步遍历对比。
+   - **为什么循环条件是 `index < elements.length || oldFiber != null`**：新旧长度可能不一致，新多要继续新增，旧多要继续清理。
+   - **对比的 3 种结果**：
+     - **同类型（`sameType`）**：复用 `oldFiber.dom`，新建 `newFiber`，`alternate` 指向 `oldFiber`，贴标 `'UPDATE'`。
+     - **有新节点且类型不同（`element && !sameType`）**：调 `createFiber` 建新节点，贴标 `'PLACEMENT'`。
+     - **有旧节点且类型不同或新节点没了（`oldFiber && !sameType`）**：旧节点贴标 `'DELETION'`，推进 `deletions` 废纸篓。
+     - *注：当旧节点被新类型替换时（如 `<p>` 变 `<a>`），上面第 2、3 条会同时触发（建新 + 删旧）。*
+   - **串联链表**：第 0 个儿子挂在 `wipFiber.child`，后续儿子全挂在前一个兄弟的 `.sibling` 上。
+
+---
+
+#### 阶段 4：落盘上树（Commit 阶段）
+
+10. **`commitRoot()`**
+    - **作用**：提交总闸门。先把 `deletions` 里的旧节点全交给 `commitWork` 移除，再从 `wipRoot.child` 开始递归提交整棵新树。
+    - **交接班**：提交完成后，执行 `currentRoot = wipRoot`（新树转正成为当前旧树），`wipRoot = null`。
+
+11. **`commitWork(fiber)`**
+    - **作用**：递归遍历 Fiber 链表，根据 `effectTag` 真正操作 DOM：
+      - `'PLACEMENT'`：`domParent.appendChild(fiber.dom)`
+      - `'UPDATE'`：`updateDom(fiber.dom, fiber.alternate.props, fiber.props)`
+      - `'DELETION'`：`domParent.removeChild(fiber.dom)`
+    - 处理完自己后，依次递归 `commitWork(fiber.child)` 和 `commitWork(fiber.sibling)`。
+
+---
+
+#### 四、 全流程流转简图
+
+```text
+render(element, #root)
+  └─ 初始化 wipRoot, nextUnitOfWork = wipRoot, deletions = []
+       │
+       ▼ (等待浏览器空闲帧)
+workLoop(deadline) ◄──────────────────────────────────┐
+  ├─ 若 nextUnitOfWork 存在 且 时间充足:               │
+  │    performUnitOfWork(fiber)                       │
+  │      ├─ 1. createDom (内存中造 DOM)               │
+  │      ├─ 2. reconcileChildren (Diff + 串链表 + 贴标)│
+  │      └─ 3. 返回下一个 fiber ──────────────────────┘
+  │
+  └─ 若 !nextUnitOfWork && wipRoot (全部算完):
+       commitRoot()  [不可中断，同步改真 DOM]
+         ├─ 遍历 deletions 删除废弃 DOM
+         ├─ commitWork(wipRoot.child) 递归增/改 DOM
+         └─ currentRoot = wipRoot; wipRoot = null
+```
+
+#### 五、 调试备忘
+
+- **验证 Diff 时记得异步调用第二次 `render`**：如果连续同步调用两次 `render()`，第二次会在 `workLoop` 执行前直接覆盖掉第一次的 `wipRoot`，导致 `currentRoot` 始终为 `null`，看不到 `UPDATE` 复用逻辑。把第二次 `render` 包进 `setTimeout` 里即可单步断点观察 Diff 过程。
+- **真实 React 与本玩具版的差异**：真实源码没有使用 `requestIdleCallback`（兼容性差、频率不够），而是用 `MessageChannel` 自研了 Scheduler；且本代码 Diff 纯靠位置对比，没有实现 `key` 机制。
 ## HOOKS
 
 ## 组件篇
