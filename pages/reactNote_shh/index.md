@@ -120,7 +120,7 @@ return (
 )
 ```
 
-## 原理篇
+## 工具篇 (Babel与SWC)
 
 ### babel
 
@@ -397,4 +397,87 @@ module.exports = config({
 })
 ```
 
-## React Router
+## 原理篇 (虚拟DOM，Fiber，Diff算法)
+
+### 虚拟 DOM（Virtual DOM）
+
+虚拟 DOM 是用普通 JavaScript 对象来描述 UI 结构的树形数据。它不直接操作浏览器真实 DOM，而是先在内存中生成/更新这棵树，再把变更同步到真实 DOM 上。
+
+### 为什么需要虚拟 DOM
+
+- **跨平台渲染：** 虚拟 DOM 只是一层结构描述，不绑定浏览器 API，既可以渲染到浏览器 DOM，也可以映射成原生组件（如 React Native）。
+- **心智与更新模型统一：** 把“手动查节点、改属性、插子节点”变成“描述目标结构 + 统一更新流程”，配合 diff 算法尽量复用已有节点。
+- **关于性能的客观认识：** 虚拟 DOM 本身并不是在所有场景都比手写原生 DOM 快，它的优势在于**在可维护性与合理更新之间取得平衡**，避免无脑全量重绘；真正高频更新或卡顿问题，还需要靠 diff 策略和后续的 Fiber 任务调度来解决。
+
+### 编译与创建流程
+
+1. **编译转换：** JSX 经由 Babel / SWC 编译成函数调用，例如 `createElement(type, props, ...children)`。
+2. **统一节点结构：** 虚拟 DOM 节点通常包含 `type`（标签名或组件）和 `props`（属性及 `children` 子节点）。
+3. **特殊处理文本节点：** 纯文本没有标签名和 `id`、`class` 等属性，单独包装成统一结构（例如 `type: "TEXT_ELEMENT"`，用 `nodeValue` 存文本），方便后续统一遍历和渲染。
+
+### 最小实现（`createElement`）
+
+```js
+// jsx代码通过编译工具比如babel，swc会转换成一个函数，比如react.createElement,现在手动实现一个createElement
+
+const React = {
+    // 原版会接受一个类型type, 以及属性props, 还有所有的子集children
+    createElement(type, props, ...children) {
+        return {
+            type,
+            props: {
+                ...props,
+                children: children.map(child=> {
+                    // 判断child是否为文本节点，是文本节点就调用创建文本节点的函数进行处理
+                    if (typeof child  === 'object') {
+                        return child
+                    } else {
+                        return React.createTextElement(child)
+                    }
+                })
+            }
+        }
+    },
+    // 由于文本节点只能拿到纯文本，没有id等属性，所以我们需要自己构建一个文本节点为它赋予这些缺失的属性
+    createTextElement(text) {
+        return {
+            type: 'TEXT_Element',
+            // 文本节点有个关键属性是nodeValue, 用于存储文本的值
+            props: {
+                nodeValue: text,
+                children: []
+            }
+        }
+    }
+}
+
+const vDom = React.createElement('div',{id:1},React.createElement('span',null,'hello'))
+console.log(vDom,111)
+```
+
+### Fiber架构
+
+React 15 在渲染大组件时采用同步递归，一旦开始就无法中断，容易长时间占用主线程导致卡顿。React 16 起引入 Fiber 架构，核心是把“不可中断的同步递归”改造成**可拆分、可中断、可按优先级调度**的更新机制。
+
+### 核心目标与机制
+
+- **可中断的渲染与任务切片：** 把大任务拆成多个小工作单元（Unit of Work）或任务切片。每推进一段就检查时间与调度状态，遇到更高优先级的交互（如输入、点击、动画）可以先暂停并让出主线程，之后再接着未完成的工作。
+- **优先级调度：** 按交互紧急程度安排先后顺序。用户直接操作的输入、点击、选项框等强交互优先级高，优先响应；大列表渲染、非紧急更新等弱交互优先级低，可以延后或分批执行。
+- **双缓存树：** 维护两棵 Fiber 树——代表当前屏幕状态的 `current` 树，以及在内存中构建/更新的 `workInProgress` 树。先在 `workInProgress` 上完成计算，再切换指针应用变更，降低中途打断或更新出错对当前界面的影响。
+
+### 为什么参考 `requestIdleCallback` 却不直接用它
+
+- **思路借鉴：** 浏览器在帧尾空闲期执行回调的思路，启发了任务切片与让出主线程的设计。
+- **不直接绑死的原因：** 因为react需要自己把控优先级的调用已经渲染时机，浏览器的空闲时间和触发时机不够稳定，所以只是参考了`requestIdleCallback`的触发时机
+
+### 为什么大组件渲染会卡顿
+
+- 浏览器按帧推进渲染（常见 60fps，每帧周期约 16.6ms），单帧内需要完成事件处理、JavaScript 执行、样式计算、布局、绘制等工作。
+- 早期的递归更新一旦开始就会一口气走完；如果组件树很大、计算耗时过长，就会挤占主线程时间，导致掉帧、输入卡顿。
+
+用自己的话来说：fiber架构是react为了优化大组件渲染卡顿参考浏览器渲染的一帧里最后一个任务requestIdleCallback制作的架构，实现了异步可以拆分，可以中断，可以按照优先级调度的更新系统。
+
+可能会问的问题：
+浏览器渲染的一帧有那些任务？
+fiber的优先级是怎么判断的？
+为什么不直接使用浏览器的requestIdleCallback而是自己实现？
