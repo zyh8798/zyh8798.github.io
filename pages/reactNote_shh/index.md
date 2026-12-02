@@ -481,3 +481,157 @@ React 15 在渲染大组件时采用同步递归，一旦开始就无法中断�
 浏览器渲染的一帧有那些任务？
 fiber的优先级是怎么判断的？
 为什么不直接使用浏览器的requestIdleCallback而是自己实现？
+
+### `requestIdleCallback` 与 `MessageChannel`
+
+### 1. `requestIdleCallback` 机制与局限
+
+- **执行位置：** 在单帧的事件、定时器、`requestAnimationFrame`、布局与绘制完成后，若还有剩余时间才会触发。
+- **核心参数：** 回调接收 `deadline`，常用 `deadline.timeRemaining()`（剩余空闲毫秒数）和 `deadline.didTimeout`（是否因超时强制执行）；可传 `{ timeout }` 设最大等待时间。
+- **React 不直接用的原因：**
+  1. 兼容性与浏览器实现差异大。
+  2. 空闲时间触发节奏和精细控制不够符合框架调度需求。
+  3. 需要按更新紧急程度和优先级精细调度，而不是只等“闲下来”。
+
+### 2. 为什么选 `MessageChannel`
+
+- 它属于异步宏任务，在后续事件循环中触发，不会直接堵死当前页面更新。
+- 相比嵌套后的 `setTimeout`（常见约 `4ms` 延迟），`MessageChannel` 触发延迟更短、节奏更可控（不支持时可降级为 `setTimeout`）。
+- 常见用法是创建一对互联端口（`port1`、`port2`）收发消息触发回调。
+
+### 3. 优先级与简易调度器思路
+
+- **五级优先级与过期时间：** `ImmediatePriority`、`UserBlockingPriority`、`NormalPriority`、`LowPriority`、`IdlePriority`；超时时间越短（`expirationTime` 越小），排序越靠前。
+- **核心流程：**
+  1. `scheduleCallback` 计算 `expirationTime`，把任务按升序插入 `taskQueue`。
+  2. 通过 `MessageChannel` 发送消息，在 `onmessage` 回调中进入 `workLoop`。
+  3. 每次取队首（最早过期 / 优先级最高）任务执行，完成后出队继续。
+
+实现react简易版调度器
+
+```js
+
+const ImmediatePriority = 1; // 立即执行的优先级, 级别最高 [点击事件，输入框，]
+const UserBlockingPriority = 2; // 用户阻塞级别的优先级, [滚动，拖拽这些]
+const NormalPriority = 3; // 正常的优先级 [redner 列表 动画 网络请求]
+const LowPriority = 4; // 低优先级  [分析统计]
+const IdlePriority = 5;// 最低阶的优先级, 可以被闲置的那种 [console.log]
+
+// 获取当前时间
+function getCurrentTime() {
+    return performance.now();
+}
+
+class SimpleScheduler {
+    constructor() {
+        this.taskQueue = []; // 任务队列
+        this.isPerformingWork = false; // 当前是否在执行任务
+
+        // 使用 MessageChannel 处理任务调度
+        const channel = new MessageChannel();
+        this.port = channel.port2;
+        channel.port1.onmessage = this.performWorkUntilDeadline.bind(this);
+    }
+
+    // 调度任务
+    scheduleCallback(priorityLevel, callback) {
+        const curTime = getCurrentTime();
+        let timeout;
+        // 根据优先级设置超时时间
+        switch (priorityLevel) {
+            case ImmediatePriority:
+                timeout = -1;
+                break;
+            case UserBlockingPriority:
+                timeout = 250;
+                break;
+            case LowPriority:
+                timeout = 10000;
+                break;
+            case IdlePriority:
+                timeout = 1073741823;
+                break;
+            case NormalPriority:
+            default:
+                timeout = 5000;
+                break;
+        }
+
+        const task = {
+            callback,
+            priorityLevel,
+            expirationTime: curTime + timeout // 直接根据当前时间加上超时时间
+        };
+
+        this.push(this.taskQueue, task); // 将任务加入队列
+        this.schedulePerformWorkUntilDeadline();
+    }
+
+    // 通过 MessageChannel 调度执行任务
+    schedulePerformWorkUntilDeadline() {
+        if (!this.isPerformingWork) {
+            this.isPerformingWork = true;
+            this.port.postMessage(null); // 触发 MessageChannel 调度
+        }
+    }
+
+    // 执行任务
+    performWorkUntilDeadline() {
+        this.isPerformingWork = true;
+        this.workLoop();
+        this.isPerformingWork = false;
+    }
+
+    // 任务循环
+    workLoop() {
+        let curTask = this.peek(this.taskQueue);
+        while (curTask) {
+            const callback = curTask.callback;
+            if (typeof callback === 'function') {
+                callback(); // 执行任务
+            }
+            this.pop(this.taskQueue); // 移除已完成任务
+            curTask = this.peek(this.taskQueue); // 获取下一个任务
+        }
+    }
+
+    // 获取队列中的任务
+    peek(queue) {
+        return queue[0] || null;
+    }
+
+    // 向队列中添加任务
+    push(queue, task) {
+        queue.push(task);
+        queue.sort((a, b) => a.expirationTime - b.expirationTime); // 根据优先级排序，优先级高的在前 从小到大
+    }
+
+    // 从队列中移除任务
+    pop(queue) {
+        return queue.shift();
+    }
+}
+
+// 测试
+const scheduler = new SimpleScheduler();
+
+scheduler.scheduleCallback(LowPriority, () => {
+    console.log('Task 1: Low Priority');
+});
+
+scheduler.scheduleCallback(ImmediatePriority, () => {
+    console.log('Task 2: Immediate Priority');
+});
+
+scheduler.scheduleCallback(IdlePriority, () => {
+    console.log('Task 3: Idle Priority');
+});
+
+scheduler.scheduleCallback(UserBlockingPriority, () => {
+    console.log('Task 4: User Blocking Priority');
+});
+
+scheduler.scheduleCallback(NormalPriority, () => {
+    console.log('Task 5: Normal Priority');
+});
+```
