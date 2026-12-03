@@ -635,3 +635,124 @@ scheduler.scheduleCallback(NormalPriority, () => {
     console.log('Task 5: Normal Priority');
 });
 ```
+
+### React中的Hook
+
+### React Hook：useState
+
+`useState` 用来在函数组件里声明状态。普通变量改了页面不会变，必须通过状态更新函数改状态，React 才会触发重新渲染来更新视图。
+
+#### 1. 基本用法与 TypeScript 类型推导
+
+`useState` 接收初始值，返回一个数组 `[state, setState]`（习惯叫 `setXxx`）。
+- 传入基本类型或有明确初始值的数组/对象时，TS 通常会自动推导类型。
+- **什么时候需要自己写泛型？** 初始值是空数组 `[]`、初始值是 `null` 但后面会存对象，或者推导类型不准时，需要显式写泛型，比如：
+  - `const [list, setList] = useState<string[]>([])`
+  - `const [user, setUser] = useState<User | null>(null)`
+
+#### 2. 复杂数据类型：一定要“不可变更新”
+
+React 把状态当作只读的，不能直接改原数组或原对象（改了原引用，有时 React 不会触发更新，也会破坏状态可预测性）。
+
+**数组操作避坑：**
+
+- **尽量别直接用（会改原数组）：** `push`、`unshift`、`pop`、`shift`、`splice`、直接 `arr[i] = ...`、`reverse`、`sort`。
+- **推荐用（返回新数组）：** `[...arr]`、`concat`、`map`、`filter`、`slice`。如果要用 `reverse` 或 `sort`，先解构拷贝一份再操作。
+
+```tsx
+import "./App.css";
+import { useState } from "react";
+
+function App() {
+  const [arr, setArr] = useState(["一条悟,", "二条悟,", "三条悟,"]);
+
+  function handleClick() {
+    // 1. 新增元素（末尾 / 开头）
+    // setArr([...arr, "五条悟,"]);
+    // setArr(["五条悟,", ...arr]);
+
+    // 2. 删除元素（用 filter 过滤掉不需要的）
+    // setArr(arr.filter((item) => item !== "二条悟,"));
+
+    // 3. 替换元素（用 map 找到目标项返回新值，其余原样返回）
+    // setArr(arr.map((item) => (item === "三条悟," ? "五条悟," : item)));
+
+    // 4. 指定位置插入元素（用 index 控制插入点，slice 切分前后段）
+    // const index = 2;
+    // setArr([...arr.slice(0, index), "五条悟,", ...arr.slice(index)]);
+
+    // 5. 反转数组（先 [...arr] 拷贝新数组，再 reverse，避免改原数组）
+    const nextList = [...arr];
+    nextList.reverse();
+    setArr(nextList);
+  }
+
+  return (
+    <>
+      <h1>{arr.map((item) => item)}</h1>
+      <button onClick={handleClick}>更改值</button>
+    </>
+  );
+}
+
+export default App;
+```
+
+对象操作避坑：setObj 不会像老式 class 组件那样自动合并对象属性。如果直接传 { age: 18 }，原来的 name、date 就会丢掉。需要用展开语法 { ...obj, ... } 或 Object.assign({}, obj, ...) 继承原有属性再覆盖要改的字段。
+
+```tsx
+import "./App.css";
+import { useState } from "react";
+
+function App() {
+  // 惰性初始化：传一个函数返回初始值，只在组件首次渲染时执行一次
+  const [obj, setObj] = useState(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth() + 1;
+    // 注意：getDate() 才是几号（1-31），getDay() 是星期几（0-6，周日是 0）
+    const day = now.getDate();
+    const date = `${year}-${month}-${day}`;
+
+    return {
+      name: "五条悟",
+      date,
+      age: 28,
+    };
+  });
+
+  function handleClick() {
+    // 方式一：展开语法（最常用、最直观）
+    // setObj({
+    //   ...obj,
+    //   date: "二零二四年十二月二十四号",
+    // });
+
+    // 方式二：Object.assign（第一个参数传 {} 建新对象，别直接把 obj 当第一个参数）
+    setObj(Object.assign({}, obj, { age: 18 }));
+  }
+
+  return (
+    <>
+      <button onClick={handleClick}>更改值</button>
+      <div>日期：{obj.date}</div>
+      <div>姓名：{obj.name}</div>
+      <div>年龄：{obj.age}</div>
+    </>
+  );
+}
+
+export default App;
+```
+
+#### 2. 更新机制：合并更新（批处理）与函数式更新
+
+- 同一轮操作里多次调用 setState，React 会把更新合并（批处理），避免频繁重复渲染。
+
+- 容易踩的坑： 如果直接连续写 setCount(count + 1) 三次，拿到的 count 都是同一轮里的旧值，结果只会 +1；如果想要每次都基于上一次最新结果累加，要传函数 (prev) => prev + 1。
+
+```ts
+setCount((prev) => prev + 1);
+setCount((prev) => prev + 1);
+setCount((prev) => prev + 1); // 这样才会真正 +3
+```
