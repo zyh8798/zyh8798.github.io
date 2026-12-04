@@ -985,7 +985,98 @@ workLoop(deadline) ◄───────────────────�
 #### 五、 调试备忘
 
 - **验证 Diff 时记得异步调用第二次 `render`**：如果连续同步调用两次 `render()`，第二次会在 `workLoop` 执行前直接覆盖掉第一次的 `wipRoot`，导致 `currentRoot` 始终为 `null`，看不到 `UPDATE` 复用逻辑。把第二次 `render` 包进 `setTimeout` 里即可单步断点观察 Diff 过程。
-- **真实 React 与本玩具版的差异**：真实源码没有使用 `requestIdleCallback`（兼容性差、频率不够），而是用 `MessageChannel` 自研了 Scheduler；且本代码 Diff 纯靠位置对比，没有实现 `key` 机制。
+- **真实 React 与本玩具版的差异**：真实源码没有使用 `requestIdleCallback`（兼容性差、频率不够），而是用 `MessageChannel` 自研了 Scheduler；且本代码 Diff 纯靠位置对比，没有实现 `key` 机制
+
+### Schedule调度器
+
+#### 一、 为什么要有 Scheduler
+
+Fiber 解决的是**“任务能不能随时暂停”**（把树拆成链表），而 Scheduler 解决的是**“什么时候干、先干谁、什么时候必须停”**。
+
+---
+
+#### 二、 为什么放弃浏览器自带的 `requestIdleCallback`？
+
+原版 `requestIdleCallback(callback, { timeout })` 的工作方式：浏览器在每一帧画完有空闲时调用 `callback`，并传入 `deadline` 对象（含 `deadline.timeRemaining()` 剩余空闲时间、`deadline.didTimeout` 是否超时强制执行）。
+
+React 最终抛弃它的原因有 4 点：
+1. **兼容性问题**：Safari（苹果浏览器）默认一直不支持。
+2. **执行频率和粒度不可控**：触发时机受浏览器渲染帧影响大，空闲窗口通常给到 ~50ms 甚至更不稳定，各浏览器实现差异大。
+3. **没有优先级划分**：不能区分“用户点击/输入”和“普通后台渲染”，无法插队。
+4. **React 想要独立跨端能力**：Scheduler 作为独立包，不仅服务浏览器，也服务 React Native 等环境。
+
+---
+
+#### 三、 为什么选 `MessageChannel` 做底层触发器？
+
+先回顾浏览器 Event Loop 执行顺序：**同步代码 $\rightarrow$ 清空全部微任务 $\rightarrow$ 浏览器渲染/响应点击 $\rightarrow$ 拿 1 个宏任务执行**。
+
+| 备选方案 | 类型 | 为什么不用？ |
+| :--- | :--- | :--- |
+| **`Promise.then`** | 微任务 | 微任务会在**浏览器渲染页面之前**全部清空；若不断产生新任务，浏览器根本没机会画页面，照样卡死。 |
+| **`setTimeout(fn, 0)`** | 宏任务 | 浏览器规范规定：嵌套超过 5 层后，即使传 `0` 也会强制加上至少 **4ms 的空等延迟**，白白浪费帧时间。 |
+| **`MessageChannel`** | **0ms 级宏任务** | 本意是给 `iframe` / `WebWorker` 跨窗口通信的 API（实例化后有 `port1` / `port2`，通过 `postMessage` 和 `onmessage` 相互发消息）。既能让出主线程给浏览器渲染和响应点击，又没有 4ms 强制延迟。 |
+
+---
+
+#### 四、 时间切片：不知道“有没有空”，怎么做到不卡顿？
+
+`MessageChannel` 只是个消息通道，它**完全不知道**浏览器当前帧还剩多少空闲时间。
+
+React 采用了一个简单且稳定的工程方案——**“固定 5ms 限时打卡”**：
+1. `port2.postMessage(null)` 触发一次 `port1.onmessage`。
+2. 开始干活时记录 `startTime = performance.now()`。
+3. 在 `while` 循环里连续从任务队列取任务执行；每干完一个小任务，就调用 `shouldYieldToHost()` 看一眼表：
+   - **`当前时间 - startTime < 5ms`**：时间还够，继续取下一个任务干。
+   - **`>= 5ms`**：**立刻停手**！跳出 `while` 循环，未完成的任务继续留在队列里，再发一次 `postMessage` 预约下一轮宏任务，主动把主线程还给浏览器去画页面、响应用户输入。
+4. 因为一帧有 16.6ms，React 每次最多占 5ms 就下台，留出足够空隙给浏览器；若浏览器无事可做，下一轮 0ms 延迟马上无缝接上。
+
+---
+
+#### 五、 优先级体系与小顶堆（Min-Heap）
+
+##### 1. 5 种优先级与超时时间
+任务进来时，会用 **`expirationTime（过期时间）= currentTime + timeout`** 来决定谁更紧急（值越小代表越快过期、越优先执行）：
+
+| 优先级常量 | 场景说明 | 延迟超时 `timeout` |
+| :--- | :--- | :--- |
+| `ImmediatePriority` | 最高级，必须立刻执行 | `-1` ms（立即过期） |
+| `UserBlockingPriority` | 用户阻塞级（如点击、输入） | `250` ms |
+| `NormalPriority` | 普通渲染级（默认） | `5000` ms |
+| `LowPriority` | 低优先级任务 | `10000` ms |
+| `IdlePriority` | 空闲级（几乎不急） | `1073741823`（永不过期） |
+
+> **为什么不直接按“优先级数字”排序，非要转成 `expirationTime`？**
+> 为了防止**低优先级任务饿死**。如果一直有新来的高优先级任务，旧的低优先级任务随着时间推移，它的 `expirationTime` 最终会比新任务更小（甚至小于当前时间变成“已过期”），从而保证它一定有机会被执行到。
+
+##### 2. 为什么用“小顶堆”存任务，不用 `Array.prototype.sort`？
+- `sort()` 每次插入都做全员排序，时间复杂度高（$O(n \log n)$）。
+- **小顶堆**只保证一件事：**数组第 0 个位置（堆顶）永远是 `expirationTime` 最小的那个最紧急任务**，其余元素的顺序不强求完全排好。每次插入或取出堆顶只需局部上浮/下沉（$O(\log n)$），性能开销极低。
+
+##### 3. “5ms 让位 + 小顶堆”的联动效应
+React 干满 5ms 主动停下来让给浏览器时，如果用户刚好点击按钮触发了一个高优先级任务，该任务塞进小顶堆后会**直接浮到堆顶插队**。下一轮 `onmessage` 回来时，先处理刚插队的紧急任务，原本留在堆里的低优先级任务继续留在堆里等待。
+
+---
+
+#### 六、 整体调度流转简图
+
+```text
+派发任务 (scheduleCallback)
+  ├─ 计算 expirationTime = currentTime + timeout
+  ├─ 塞入小顶堆 (taskQueue)，最紧急的自动浮到堆顶
+  └─ 若当前没在调度，调 port2.postMessage() 预约宏任务
+       │
+       ▼ (等待浏览器把当前渲染/微任务忙完)
+port1.onmessage 触发工作循环 (workLoop)
+  ├─ 记录 startTime = performance.now()
+  ├─ while (堆顶有任务 && 没超过 5ms):
+  │    ├─ 取出堆顶最紧急任务执行（如 Fiber 的 performUnitOfWork）
+  │    └─ 若任务本身返回了延续函数，留在堆顶下轮继续；否则弹出堆顶
+  │
+  └─ 退出 while 后：
+       ├─ 堆里还有任务 -> 再发一次 postMessage 预约下一轮（把控制权还给浏览器）
+       └─ 堆空了 -> 本轮调度彻底结束
+```
 ## HOOKS
 
 ## 组件篇
