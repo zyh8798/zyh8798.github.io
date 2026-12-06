@@ -937,3 +937,77 @@ function App() {
 
 export default App;
 ```
+
+### React Hook：useImmer
+
+`useImmer`（来自 `use-immer` 库）用来简化复杂状态的更新。它符合 React“数据只读、返回新数据触发更新”的理念，但写起来不用一层层解构继承属性，也不用担心 `push`、下标修改会破坏原数据——在回调函数里直接改 `draft`（草稿）就行，底层会自动生成新的不可变数据。
+
+#### 1. 修改嵌套对象和数组
+
+- **深层对象**：直接在 `draft` 上改属性，不用写多重 `...` 展开。
+- **数组**：可以直接用 `push`、`pop`、下标赋值等写法修改 `draft` 里的数组，不用手动先拷贝一份再拼新数组。
+- **注意**：在 `draft` 回调里直接改属性/数组即可，通常不要再额外 `return` 新值，避免改法和返回值混在一起导致混乱。
+
+```tsx
+import { useImmer } from 'use-immer';
+
+function App() {
+  const [user, setUser] = useImmer({
+    name: "五条悟",
+    profile: { level: "特级", tags: ["六眼"] },
+  });
+
+  function handleUpdate() {
+    setUser((draft) => {
+      // 直接改深层对象属性
+      draft.profile.level = "最强";
+      // 数组直接 push / 按下标改
+      draft.profile.tags.push("无下限");
+      draft.profile.tags[0] = "六眼（已强化）";
+    });
+  }
+
+  return (
+    <div>
+      <p>{user.name} - {user.profile.level} - {user.profile.tags.join(" / ")}</p>
+      <button onClick={handleUpdate}>更新数据</button>
+    </div>
+  );
+}
+```
+
+#### 2. 配合 useImmerReducer 使用
+
+- 搭配 `useImmerReducer` 时，各个 `case` 分支里可以直接修改 `draft`，不用每个分支都写一遍繁琐的 `...state` 返回新对象。
+- 写完修改后用 `break` 结束当前 `case`；最后的 `default` 主要用来做未知 `action` 的兜底，而不是把所有 `case` 汇总到 `default` 里统一返回。
+
+```tsx
+import { useImmerReducer } from "use-immer";
+
+type State = { count: number; list: string[] };
+type Action = { type: "add"; item: string } | { type: "inc" };
+
+function reducer(draft: State, action: Action) {
+  switch (action.type) {
+    case "inc":
+      draft.count += 1;
+      break;
+    case "add":
+      draft.list.push(action.item);
+      break;
+    default:
+      break;
+  }
+}
+
+function CounterList() {
+  const [state, dispatch] = useImmerReducer(reducer, { count: 0, list: [] });
+
+  return (
+    <div>
+      <button onClick={() => dispatch({ type: "inc" })}>计数：{state.count}</button>
+      <button onClick={() => dispatch({ type: "add", item: "新项" })}>添加</button>
+    </div>
+  );
+}
+```
