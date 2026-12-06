@@ -756,3 +756,184 @@ setCount((prev) => prev + 1);
 setCount((prev) => prev + 1);
 setCount((prev) => prev + 1); // 这样才会真正 +3
 ```
+
+### React Hook：useReducer
+
+useReducer和useSate都是数据管理的hook, 只不过useReducer更倾向于数据的集中管理
+useReducer的优势，对于数据有更好的辨别性，可维护性
+
+基本使用
+
+```tsx
+import "./App.css";
+import { useReducer } from "react";
+
+// 初始值
+const initialSate = { count: 0 };
+
+type Sate = typeof initialSate
+
+// 初始化函数 只会执行一次
+function init(state:Sate) {
+
+  return {count: Math.abs(state.count)}
+}
+
+// 修改状态的函数 只有调用dispatch时才会执行
+function reducer(state: Sate, action: {type: 'add' | 'sub'}) {
+  switch (action.type) {
+    case 'add':
+      return {count: state.count++}
+    case 'sub':
+      return {count: state.count--}
+  }
+}
+
+function App() {
+  // useReducer接受三个参数分别为处理更新状态，数据的初始值，以及一个可选的处理初始值的初始化函数
+  // reducer 可以接受两个参数分别是state、action, state为数据, action为修改的状态, 最后会返回一个新的state
+  // initialSate 是state的初始值
+  // init 是一个可选的函数，用于初始化state。如果有init函数那么就会使用init返回的值作为默认值，没有就会继续使用initialSate
+  // dispatch 提交需要修改的类型，会去触发reducer进行逻辑上的数据修改
+  const [state, dispatch] = useReducer(reducer, initialSate, init);
+  return (
+    <>
+      <button onClick={()=>dispatch({type: 'add'})}>+1</button>
+      <button onClick={()=>dispatch({type: 'sub'})}>-1</button>
+      <div>{state.count}</div>
+    </>
+  );
+}
+
+export default App;
+```
+
+购物车案例
+
+踩坑注意：
+react修改数组中的元素最好采用返回的函数进行修改比如map,filter，元素如果是对象则需要使用到解构
+涉嫌到渲染数字，要附加增减按钮最好给数字加`span`标签进行保护，避免被翻译给覆盖导致视图不更新
+
+```tsx
+import "./App.css";
+import { useReducer } from "react";
+
+const initData = [
+  { name: "小蛙(只)", price: 100, count: 1, id: 1, isEdit: false },
+  { name: "中蛙(只)", price: 200, count: 1, id: 2, isEdit: false },
+  { name: "大蛙(只)", price: 300, count: 1, id: 3, isEdit: false },
+];
+
+type Date = typeof initData;
+
+function reducer(
+  state: Date,
+  action: {
+    type: "add" | "sub" | "edit" | "delete" | "UPDATE_NAME";
+    id: number;
+    name?: string;
+  },
+) {
+  switch (action.type) {
+    case "add":
+      return state.map((item) =>
+        item.id === action.id ? { ...item, count: item.count + 1 } : item,
+      );
+    case "sub":
+      console.log(state);
+      return state.map((item) =>
+        item.id === action.id
+          ? { ...item, count: Math.max(1, item.count - 1) }
+          : item,
+      );
+    case "edit":
+      return state.map((item) =>
+        item.id === action.id ? { ...item, isEdit: !item.isEdit } : item,
+      );
+    case "UPDATE_NAME":
+      return state.map((item) =>
+        item.id === action.id ? { ...item, name: action.name! } : item,
+      );
+    case "delete":
+      return state.filter((item) => item.id !== action.id);
+    default:
+      return state;
+  }
+}
+
+function App() {
+  const [state, dispatch] = useReducer(reducer, initData);
+  return (
+    <>
+      <h1>购物车</h1>
+      <table cellPadding={0} cellSpacing={0} width={600} border={1}>
+        <thead>
+          <tr>
+            <td align="center">名称</td>
+            <td align="center">价格</td>
+            <td align="center">数量</td>
+            <td align="center">操作</td>
+          </tr>
+        </thead>
+        <tbody>
+          {state.map((item) => (
+            <tr key={item.id}>
+              <td align="center">
+                {item.isEdit ? (
+                  <input
+                    type="text"
+                    value={item.name}
+                    onChange={(e) =>
+                      dispatch({
+                        type: "UPDATE_NAME",
+                        id: item.id,
+                        name: e.target.value,
+                      })
+                    }
+                    onBlur={() => dispatch({ type: "edit", id: item.id })}
+                  />
+                ) : (
+                  item.name
+                )}
+              </td>
+              <td align="center">{item.price}</td>
+              <td align="center">
+                <button onClick={() => dispatch({ type: "add", id: item.id })}>
+                  +
+                </button>
+                {/* 需要span标签进行包裹不然默认翻译会修改dom节点导致视图不会更新 */}
+                <span>{item.count}</span>
+                <button onClick={() => dispatch({ type: "sub", id: item.id })}>
+                  -
+                </button>
+              </td>
+              <td align="center">
+                <button onClick={() => dispatch({ type: "edit", id: item.id })}>
+                  修改
+                </button>
+                <button
+                  onClick={() => dispatch({ type: "delete", id: item.id })}
+                >
+                  删除
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colSpan={3} align="center">
+              总价
+            </td>
+            <td align="center">
+              {state.reduce((a, b) => a + b.price * b.count, 0)}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+    </>
+  );
+}
+
+export default App;
+```
