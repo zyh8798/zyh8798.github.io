@@ -1078,5 +1078,139 @@ port1.onmessage 触发工作循环 (workLoop)
        └─ 堆空了 -> 本轮调度彻底结束
 ```
 ## HOOKS
+### useState
+#### 一、 核心定位与基本语法
 
+* **作用**：在函数组件中定义与视图绑定的响应式状态。普通局部变量在组件重渲染时会重新初始化，且修改不会触发页面更新；只有通过 `useState` 定义的状态变化时，才会通知 React 重新渲染组件。
+* **对比 Vue 3**：类似 `ref` 和 `reactive` 的合体（无论基本类型还是对象/数组，统一用这一种方式定义）。
+
+```jsx
+const [state, setState] = useState(initialValue);
+```
+* **返回值（数组解构赋值）**：
+  * 第 1 项 `state`：当前这次渲染的状态值（只读常量快照）。
+  * 第 2 项 `setState`：触发状态更新并引发组件重渲染的函数。
+
+##### 惰性初始化（性能优化点）
+由于每次重渲染 React 都会把组件函数从头到尾重新执行一遍：
+* 如果直接写 `useState(heavyCalc())`，按 JS 语法每次重渲染都会先执行 `heavyCalc()` 算出结果，React 发现初始化过了就直接把结果扔掉——**白白重复计算**。
+* 改成传入**函数本身** `useState(() => heavyCalc())`，React 只会在**组件首次挂载时**调用一次该函数；后续重渲染直接跳过，不再执行。
+
+```jsx
+// ✅ 简单固定值：直接传就行，不用套箭头函数
+const [count, setCount] = useState(0);
+
+// ❌ 耗时计算/读缓存：每次重渲染都会白跑一遍 JSON.parse
+const [config, setConfig] = useState(JSON.parse(localStorage.getItem('cfg')));
+
+// ✅ 惰性初始化：仅首次挂载执行一次
+const [config, setConfig] = useState(() => JSON.parse(localStorage.getItem('cfg')));
+```
+
+---
+
+#### 二、 更新规则：不可变数据（Immutable）
+
+React 底层使用 **`Object.is(旧值, 新值)`** 判断状态是否变化。**只比对基本值或对象的内存地址（引用）**，如果引用地址没变，React 会直接跳过更新。
+
+##### 1. 基本数据类型（Number / String / Boolean）
+直接往 `set` 方法传入新值即可：
+```jsx
+const [count, setCount] = useState(0);
+setCount(1);
+```
+
+##### 2. 复杂数据类型（Array / Object）
+**严禁直接修改原数组或原对象**（没有 Vue 2 `$set` 或 Vue 3 `.value` 直接改属性的机制）。必须用**展开运算符 `...`** 或纯方法**创建新引用进行整体覆盖**，否则要么视图不更新，要么原有字段丢失。
+
+* **更新对象**：
+  ```jsx
+  const [user, setUser] = useState({ name: '张三', age: 25 });
+
+  // ✅ 正确：生成新对象，保留未改字段，覆盖目标字段
+  setUser({ ...user, age: 26 });
+  setUser(Object.assign({}, user, { age: 26 }));
+
+  // ❌ 错误 1：直接修改原属性，引用地址没变，页面不更新
+  user.age = 26;
+  setUser(user);
+
+  // ❌ 错误 2：漏掉原有字段，覆盖后 name 会丢失
+  setUser({ age: 26 });
+  ```
+
+* **更新数组**（避免直接调用 `push / pop / splice / sort` 等会修改原数组的方法；应先浅拷贝或使用返回新数组的纯方法）：
+  ```jsx
+  const [list, setList] = useState(['a', 'b']);
+
+  // ✅ 新增：展开运算符生成新数组
+  setList([...list, 'c']);
+
+  // ✅ 删除：filter 返回新数组
+  setList(list.filter(item => item !== 'a'));
+
+  // ✅ 修改某一项：map 返回新数组
+  setList(list.map(item => (item === 'b' ? 'B' : item)));
+
+  // ✅ 必须用 splice/sort 等会改原数组的方法时，先拷贝临时数组再覆盖
+  const nextList = [...list];
+  nextList.sort();
+  setList(nextList);
+  ```
+
+---
+
+#### 三、 核心机制：渲染快照、闭包与批量更新
+
+##### 1. 一次渲染 = 一张快照（State as a Snapshot）
+与 Vue 3 的 `setup()` 只执行一次、靠 `ref` 盒子随时修改不同，React 每次渲染都会**重新调用一遍组件函数**。
+* 函数里的 `count` 是一个 `const` 常量，就像是给**本次渲染拍下的一张死照片（快照）**。
+* 调用 `setCount(1)` **不会修改当前渲染作用域里的 `count` 变量**，它只是去 React 外部（Fiber 节点）登记：“下次重新调用组件时，把新值变成 `1`”。
+* 因此，同一轮渲染内连续写代码或紧接着打印，看到的永远是同一张当前快照：
+
+```jsx
+const [count, setCount] = useState(0);
+
+function handleClick() {
+  // 当前渲染快照里 count 永远是 0，下面三行等价于连续调用三次 setCount(1)
+  setCount(count + 1);
+  setCount(count + 1);
+  setCount(count + 1);
+  console.log(count); // 输出仍是 0，最终页面只变成 1
+}
+```
+
+##### 2. 异步闭包陷阱
+因为函数（如事件回调、`setTimeout`）是在某一次渲染的作用域里创建的，它会通过 **JS 闭包**死死抓住那一次渲染的快照不放：
+```jsx
+function handleClick() {
+  setCount(count + 1); // 下一次渲染页面会变成 1
+  setTimeout(() => {
+    alert(count); // 3 秒后弹窗依然是 0（因为定时器出生在值为 0 的那次渲染里）
+  }, 3000);
+}
+```
+
+##### 3. 批量更新（Batching）与函数式更新
+* **批量更新（不是防抖）**：React 会把同一轮同步代码（或同一事件）里的多次 `setState` 合并成**只触发一次重渲染**。
+* **函数式更新（`prev => ...`）**：当新状态依赖上一次的最新值时，应传入回调函数。React 不会立刻取值，而是把回调函数按顺序排进更新队列，在计算新状态时像接力棒一样把上一步的结果传给下一个 `prev`：
+
+```jsx
+function handleClick() {
+  // React 排队依次计算：0 -> 1 -> 2 -> 3，且依然只会合并重渲染 1 次
+  setCount(prev => prev + 1);
+  setCount(prev => prev + 1);
+  setCount(prev => prev + 1);
+}
+```
+
+---
+
+#### 四、 避坑备忘
+
+1. **严格模式（`React.StrictMode`）下的双调用现象**：
+   * **仅在开发环境（Dev）生效，打包上线后的生产环境（Prod）绝不会调用两次。**
+   * 开发环境下，组件函数体以及 `setState(prev => ...)` 回调都会被故意执行两遍，用来提前暴露不纯的副作用（例如误用 `arr.push` 直接修改了原数组或外部变量）。
+2. **只能在组件顶层调用**：
+   不能写在 `if` 条件判断、循环或嵌套函数里。`useState` 底层依赖 Fiber 节点上按调用顺序排列的链表（`memoizedState`），必须保证每次渲染时 Hook 的调用顺序和数量完全一致。
 ## 组件篇
