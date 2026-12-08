@@ -1213,4 +1213,96 @@ function handleClick() {
    * 开发环境下，组件函数体以及 `setState(prev => ...)` 回调都会被故意执行两遍，用来提前暴露不纯的副作用（例如误用 `arr.push` 直接修改了原数组或外部变量）。
 2. **只能在组件顶层调用**：
    不能写在 `if` 条件判断、循环或嵌套函数里。`useState` 底层依赖 Fiber 节点上按调用顺序排列的链表（`memoizedState`），必须保证每次渲染时 Hook 的调用顺序和数量完全一致。
+### useReducer&useImmerReducer
+#### 一、 useReducer 核心定位与基本语法
+
+* **作用**：`useState` 的进阶替代方案，适合管理**修改逻辑比较复杂、存在多种操作动作**的状态。
+* **定位对比**：不像 Vue 3 的 `reactive`（不可直接改原对象），它更像是一个**只在当前组件内部生效的“迷你版 Pinia / Vuex”**——把所有修改数据的逻辑集中收口到一个函数里。
+
+```tsx
+const [state, dispatch] = useReducer(reducer, initialArg, init?);
+```
+
+##### 参数与返回值说明
+* **返回值（数组解构）**：
+  * `state`：当前这次渲染的最新状态值（只读快照）。
+  * `dispatch`：派发动作的函数。
+* **3 个参数**：
+  1. **`reducer`（必传）**：负责计算新状态的纯函数 `(state, action) => newState`，**必须返回新状态**。
+  2. **`initialArg`（必传）**：初始状态值（如果传了第 3 个参数，它会作为参数传给第 3 个参数）。
+  3. **`init`（可选，惰性初始化）**：回调函数 `(initialArg) => initState`，**仅在组件首次挂载时执行一次**，用于对初始值做复杂加工。
+
+*(最佳实践：将纯函数 `reducer` 和静态 `initData` 提取到组件外部，避免每次重渲染时重复创建。)*
+
+---
+
+#### 二、 参数分工与更新规则
+
+##### 1. 分清 `dispatch` 和 `reducer` 的参数
+* **`dispatch(action)`**：你调用它时**只传 1 个参数（即 `action` 指令对象）**，不需要传 `state`。约定格式通常为 `{ type: '动作名', payload: 数据 }`。
+* **`reducer(state, action)`**：React 接到 `dispatch` 后自动调用它，把仓库里**当前的最新 `state`** 作为第 1 个参数塞进来，把你的 `action` 作为第 2 个参数传进来。
+
+```tsx
+// 建议写在组件外部
+function countReducer(state: number, action: { type: string; payload: number }) {
+  switch (action.type) {
+    case "add":
+      return state + action.payload;
+    case "sub":
+      return state - action.payload;
+    default:
+      return state;
+  }
+}
+
+// 组件内部调用：dispatch 只传 action，不传 state
+const [count, countDispatch] = useReducer(countReducer, 1, (arg) => arg + 1);
+countDispatch({ type: "add", payload: 1 });
+```
+
+##### 2. 必须保持纯函数（不可变更新）
+* 和 `useState` 一样，原生 `useReducer` 必须返回**全新的引用**（不能直接写 `item.count++` 修改原对象，要用 `map` + `{ ...v }` 浅拷贝更新，删除用 `filter`）。
+* **严格模式坑点**：开发环境下 `<StrictMode>` 会故意把 `reducer` **调用两次**以检测副作用。如果误写了 `item.count++` 直接修改原对象，点一次增加会直接加 2；保持纯函数写法则完全不受影响。
+
+---
+
+#### 三、 什么时候用 `useState` vs `useReducer`？
+
+| 对比维度 | `useState` | `useReducer` |
+| :--- | :--- | :--- |
+| **适用场景** | 独立、简单的状态（开关、输入框、计数） | 同一份复杂数据有多种操作动作（如表格/购物车的增删改查、编辑态切换） |
+| **代码组织** | 修改逻辑分散在各个事件回调里 | 所有修改逻辑集中收口在 `reducer` 的 `switch` 中，视图与逻辑分离 |
+
+---
+
+#### 四、 简化不可变写法：`use-immer`（`useImmerReducer` / `useImmer`）
+
+原生 `useReducer` 修改嵌套数组/对象时，需要反复写 `state.map(v => v.id === id ? { ...v, ... } : v)`，非常繁琐。实际 React 项目中常用 `use-immer` 库（Redux Toolkit 也内置了 Immer）解决。
+
+* **核心原理**：底层使用 **`Proxy`**（与 Vue 3 响应式同源），提供一个草稿代理对象 `draft`。你可以像写 Vue 一样直接修改属性或调用 `push` / `splice`，Immer 会在幕后自动帮你生成全新的不可变引用。
+
+```tsx
+import { useImmerReducer } from "use-immer";
+
+function dataReducer(draft: List, action: Action) {
+  switch (action.type) {
+    case "ADD": {
+      const item = draft.find((v) => v.id === action.id);
+      if (item) item.count++; // ✅ 直接修改 draft，不需要 return，只需 break
+      break;
+    }
+    case "DELETE":
+      // ✅ 若使用 filter 返回全新数组，直接 return 即可（注意不能先改 draft 再 return）
+      return draft.filter((v) => v.id !== action.id);
+    default:
+      break;
+  }
+}
+
+const [data, dataDispatch] = useImmerReducer(dataReducer, initData);
+```
+
+##### 使用 Immer 两条注意
+1. **不需要写展开运算符覆盖**：直接修改 `draft` 即可，记得每个分支写 `break`。
+2. **禁止混用“修改 `draft`”与“`return` 新值”**：要么原地修改 `draft` 不写 `return`；要么不碰 `draft` 直接 `return` 新数组/新对象（如 `filter`），同时做两件事会报错。
 ## 组件篇
