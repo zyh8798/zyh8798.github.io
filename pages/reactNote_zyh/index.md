@@ -1305,4 +1305,102 @@ const [data, dataDispatch] = useImmerReducer(dataReducer, initData);
 ##### 使用 Immer 两条注意
 1. **不需要写展开运算符覆盖**：直接修改 `draft` 即可，记得每个分支写 `break`。
 2. **禁止混用“修改 `draft`”与“`return` 新值”**：要么原地修改 `draft` 不写 `return`；要么不碰 `draft` 直接 `return` 新数组/新对象（如 `filter`），同时做两件事会报错。
+### UseSyncExternalStore
+#### 一、 核心定位与作用
+
+* **作用**：让 React 组件安全地**订阅 React 外部的数据源**（即不是通过 `useState` / `useReducer` 管理的数据），一旦外部数据变化，自动同步触发组件重新渲染。
+* **什么是“外部数据源（External Store）”**：
+  * 浏览器原生状态：`window.innerWidth`、`localStorage`、`navigator.onLine`（网络状态）、URL 路由历史等。
+  * 第三方状态管理库：如 **Zustand**、**Redux** 自己在 React 外部维护的全局仓库。
+* **定位说明**：日常写业务组件很少直接手写它，主要是给 **Zustand / Redux / Router 等基础库作者**用来桥接 React 的工具；做浏览器原生监听时偶尔会用到。
+
+---
+
+#### 二、 语法与参数拆解（控制权反转）
+
+```tsx
+const value = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot?);
+```
+
+React 管不着外部数据，因此采用“反转控制”的方式向你索要 2 个必传函数（外加 1 个 SSR 可选函数）：
+
+##### 1. `subscribe(callback)` —— 订阅变化
+* React 会自动往你的 `subscribe` 里塞入一个 **`callback`（相当于 React 内部藏好的“触发重渲染刷新按钮”）**。
+* **你要做的事**：
+  1. 把这个 `callback` 挂到外部数据源的监听上（比如 `addEventListener` 或加入外部 `listeners` 集合），确保外部数据一变就有人按响这个按钮；
+  2. **必须 `return` 一个取消订阅的清理函数**（组件卸载时由 React 自动调用，防止内存泄漏）。
+
+##### 2. `getSnapshot()` —— 获取当前快照
+* 首次渲染以及 `callback` 铃响触发重渲染时，React 会调用该函数去外部读取**最新的数据值**并返回给你。
+
+##### 3. `getServerSnapshot()` —— 服务端快照（可选）
+* 仅在做服务端渲染（如 Next.js）时使用，用于在没有 `window` / `localStorage` 的 Node 服务器环境下提供初始默认值。纯客户端项目可忽略。
+
+---
+
+#### 三、 典型用法示例
+
+##### 1. 订阅浏览器原生事件（监听窗口宽度）
+```tsx
+import { useSyncExternalStore } from 'react';
+
+function subscribe(callback: () => void) {
+  // 把 React 给的“刷新按钮”绑到 resize 上
+  window.addEventListener('resize', callback);
+  // 返回解绑函数
+  return () => window.removeEventListener('resize', callback);
+}
+
+function getSnapshot() {
+  return window.innerWidth;
+}
+
+function App() {
+  const width = useSyncExternalStore(subscribe, getSnapshot);
+  return <h1>当前窗口宽度：{width}px</h1>;
+}
+```
+
+##### 2. 订阅自定义全局仓库（Zustand 底层简化原理）
+```tsx
+// 外部纯 JS 仓库（脱离 React）
+let count = 0;
+const listeners = new Set<() => void>();
+
+export function addCount() {
+  count++;
+  // 数据变化后，按响所有已订阅组件的 callback 按钮
+  listeners.forEach((cb) => cb());
+}
+
+const store = {
+  subscribe(callback: () => void) {
+    listeners.add(callback);
+    return () => listeners.delete(callback);
+  },
+  getSnapshot() {
+    return count;
+  },
+};
+
+// 组件内接入
+function Counter() {
+  const num = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return <button onClick={addCount}>外部 count：{num}</button>;
+}
+```
+
+---
+
+#### 四、 核心原理与必踩大坑
+
+##### 1. 为什么不用 `useState` + `useEffect` 自己监听？
+* **防并发模式下的“画面撕裂（Tearing）”**：
+  在 React 18+ 的时间切片（5ms 切片）并发渲染中，组件 A 读完外部旧值后可能暂停让出主线程；若此时外部数据突然被改了，恢复渲染后组件 B 就会读到新值，导致同一屏幕出现“一半旧数据、一半新数据”的不一致撕裂。
+* `useSyncExternalStore` 会在渲染期间主动对比快照，一旦发现外部数据在渲染中途变了，会强制同步重新对齐，保证整张页面数据一致。
+
+##### 2. 超级大坑：`getSnapshot` 返回的引用地址必须稳定
+React 每次拿到 `getSnapshot()` 的结果都会用 `Object.is` 对比。
+* **❌ 错误写法（直接死循环报错）**：每次调用都在里面 `JSON.parse(...)` 或 `return { ... }` 生成全新对象，会导致 `Object.is` 永远判为“数据变了”，引发无限重渲染。
+* **✅ 正确做法**：`getSnapshot` 直接返回原始基本类型（如 `localStorage.getItem('key')` 字符串），然后在组件内配合 `useMemo` 解析；或者在外部做好缓存，只有原始数据真变了才更新缓存对象。
 ## 组件篇
