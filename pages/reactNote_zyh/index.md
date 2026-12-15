@@ -1403,4 +1403,379 @@ function Counter() {
 React 每次拿到 `getSnapshot()` 的结果都会用 `Object.is` 对比。
 * **❌ 错误写法（直接死循环报错）**：每次调用都在里面 `JSON.parse(...)` 或 `return { ... }` 生成全新对象，会导致 `Object.is` 永远判为“数据变了”，引发无限重渲染。
 * **✅ 正确做法**：`getSnapshot` 直接返回原始基本类型（如 `localStorage.getItem('key')` 字符串），然后在组件内配合 `useMemo` 解析；或者在外部做好缓存，只有原始数据真变了才更新缓存对象。
+### UseTransition
+#### 一、概念与作用
+
+`useTransition` 是 React 18 引入的并发渲染 Hook，用于**在不阻塞 UI 交互的情况下更新状态**。
+
+React 默认将所有状态更新视为**紧急更新**（高优先级）。当某次更新涉及大量 DOM 渲染或复杂计算时，主线程会被长时间占用，导致输入框掉帧、点击无响应。
+
+通过 `useTransition` 可以把非紧急的状态更新标记为 **Transition（过渡更新）**：
+- **可中断**：渲染过渡状态期间，如果用户触发了高优先级交互（如继续打字、点击按钮），React 会立即中断当前过渡渲染，优先响应用户，再重新渲染最新状态。
+- **保持旧界面**：配合 `Suspense` 或切换重组件时，可以保留当前页面直到新内容渲染就绪，避免白屏或闪烁。
+
+#### 二、基本语法
+
+```tsx
+import { useTransition } from 'react';
+
+const [isPending, startTransition] = useTransition();
+```
+
+- **参数**：无。
+- **返回值**：
+  - `isPending`（`boolean`）：是否存在正在进行的过渡更新，常用于展示轻量 Loading 或禁用按钮。
+  - `startTransition(action)`（函数）：把传入回调内触发的状态更新标记为低优先级的过渡更新。
+
+#### 三、常见使用场景
+
+#### 1. 输入框过滤大列表（防止打字卡顿）
+
+输入框绑定值必须同步、高优先级更新；大列表的过滤结果放进 `startTransition` 中低优先级更新。
+
+```tsx
+import { useState, useTransition } from 'react';
+
+function SearchList({ items }: { items: string[] }) {
+  const [query, setQuery] = useState('');
+  const [filteredList, setFilteredList] = useState(items);
+  const [isPending, startTransition] = useTransition();
+
+  function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const value = e.target.value;
+    // 高优先级：立即更新输入框
+    setQuery(value);
+
+    // 低优先级：可被后续输入中断
+    startTransition(() => {
+      const nextList = items.filter((item) => item.includes(value));
+      setFilteredList(nextList);
+    });
+  }
+
+  return (
+    <div>
+      <input value={query} onChange={handleChange} placeholder="输入关键词..." />
+      {isPending && <span>更新中...</span>}
+      <ul>
+        {filteredList.map((item, index) => (
+          <li key={index}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+#### 2. 切换重型 Tab（不卡死页面切换）
+
+点击包含大量渲染逻辑的 Tab 时，把切换状态放进 `startTransition`，用户在加载完成前仍可随时切回其他 Tab。
+
+```tsx
+import { useState, useTransition } from 'react';
+
+function TabContainer() {
+  const [tab, setTab] = useState('home');
+  const [isPending, startTransition] = useTransition();
+
+  function selectTab(nextTab: string) {
+    startTransition(() => {
+      setTab(nextTab);
+    });
+  }
+
+  return (
+    <div>
+      <button onClick={() => selectTab('home')}>首页</button>
+      <button onClick={() => selectTab('posts')}>
+        文章列表 {isPending && '(加载中...)'}
+      </button>
+      <hr />
+      {tab === 'home' && <HomeTab/>}
+      {tab === 'posts' && <HeavyPostsTab/>}
+    </div>
+  );
+}
+```
+
+#### 3. React 19 异步 Action（自动管理 Pending）
+
+在 React 19 中，`startTransition` 支持传入 `async` 函数（称为 **Action**），异步执行期间 `isPending` 会自动保持为 `true`，无需手动维护 `loading` 状态。
+
+```tsx
+import { useState, useTransition } from 'react';
+
+function UpdateProfile() {
+  const [name, setName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  function handleSubmit() {
+    startTransition(async () => {
+      const err = await updateNameApi(name);
+      if (err) {
+        setError(err);
+        return;
+      }
+      // 成功后的后续逻辑
+    });
+  }
+
+  return (
+    <div>
+      <input value={name} onChange={(e) => setName(e.target.value)} />
+      <button onClick={handleSubmit} disabled={isPending}>
+        {isPending ? '保存中...' : '保存'}
+      </button>
+      {error && <p>{error}</p>}
+    </div>
+  );
+}
+```
+
+#### 四、核心对比
+
+#### 1. `useTransition` vs `useDeferredValue`
+
+| 对比维度 | `useTransition` | `useDeferredValue` |
+| --- | --- | --- |
+| **作用对象** | 包裹**状态更新函数**（`setState`） | 包裹**值**（通常是接收的 `props` 或 `state`） |
+| **适用场景** | 能直接控制 `setState` 调用位置 | 只能拿到值（如子组件接收父组件传入的 props） |
+| **加载状态** | 自带 `isPending` 布尔值 | 需手动判断 `value !== deferredValue` |
+
+#### 2. `useTransition` vs 防抖（Debounce）
+
+- **防抖**：固定延迟触发（例如停手 300ms 后才执行），设备性能再好也要干等；且一旦开始渲染大数据，依然会阻塞主线程。
+- **`useTransition`**：**无固定延迟**，立刻在后台开始渲染；一旦有更高优先级事件进入就立刻让出主线程，高性能设备上几乎无感，低性能设备上也能保证交互流畅。
+
+#### 五、注意事项（踩坑点）
+
+1. **不能用于受控输入框的值本身**：`setInputValue` 必须写在 `startTransition` 外面，否则输入会出现卡顿或丢字。
+2. **`startTransition` 回调本身是同步执行的**：它只是在执行期间给内部的 `setState` 打上低优先级标记，函数体本身会立刻运行完毕。
+3. **React 18 与 React 19 的异步差异**：
+   - React 18 中，`startTransition` 内不能直接放异步逻辑（`setTimeout` / `await` 之后的 `setState` 不会生效）。
+   - React 19 中虽然支持 `async` Action，但 `await` 之后如果还有需要标记为过渡的状态更新，仍需再包一层 `startTransition(() => setState(...))`。
+4. **不要滥用**：`useTransition` 会触发两次渲染（一次更新 `isPending: true`，一次执行过渡渲染），普通的轻量状态更新不需要使用。
+### UseDeferredValue
+
+#### 一、概念与作用
+
+`useDeferredValue` 是 React 18 引入的并发渲染 Hook，用于**延迟更新 UI 的某一部分**。
+
+当某个状态频繁变化（如输入框打字），且依赖该状态的组件渲染开销很大时，直接渲染会导致页面卡顿。`useDeferredValue` 可以为你生成一个该值的**“延迟版本”**：
+- **优先响应紧急更新**：当原始值变化时，React 会先用**旧的延迟值**完成一次快速渲染（保证输入框跟手），随后在后台用**新值**尝试重新渲染。
+- **可中断**：如果后台渲染还没完成，原始值又变了，React 会直接放弃旧的后台渲染，转而用最新值重新开始。
+- **保留旧界面**：配合 `Suspense` 使用时，数据加载期间会继续展示旧内容，避免界面突然闪烁回退到 `fallback`。
+
+#### 二、基本语法
+
+```tsx
+import { useDeferredValue } from 'react';
+
+const deferredValue = useDeferredValue(value, initialValue?);
+```
+
+- **参数**：
+  - `value`：需要延迟的值（可以是任意类型，通常是原始值或组件外/memo 后的对象）。
+  - `initialValue`（可选，React 19 新增）：组件**首次渲染**时使用的初始值。如果省略，首次渲染不会延迟，直接使用 `value`。
+- **返回值**：
+  - `deferredValue`：当前渲染周期对应的延迟值。首次渲染等于 `value`（或 `initialValue`）；后续更新时，会先返回旧值，待后台渲染完成后再更新为新值。
+
+#### 三、常见使用场景
+
+**1. 搜索输入 + 重型列表渲染（配合 `React.memo`）**
+
+输入框绑定实时值 `query`，耗时列表组件接收延迟值 `deferredQuery`。
+
+```tsx
+import { useState, useDeferredValue, memo } from 'react';
+
+// 必须用 memo 包裹：否则父组件每次更新 query 时，子组件依然会跟着同步重渲染
+const HeavyList = memo(function HeavyList({ text }: { text: string }) {
+  const items = [];
+  for (let i = 0; i < 10000; i++) {
+    items.push(<li key={i}>结果：{text} - {i}</li>);
+  }
+  return <ul>{items}</ul>;
+});
+
+function SearchPage() {
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+
+  // 通过对比实时值与延迟值，判断当前是否处于“展示旧内容”的状态
+  const isStale = query !== deferredQuery;
+
+  return (
+    <div>
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="输入关键词..."
+      />
+      <div style={{ opacity: isStale ? 0.5 : 1, transition: 'opacity 0.2s' }}>
+        <HeavyList text="{deferredQuery}"/>
+      </div>
+    </div>
+  );
+}
+```
+
+**2. 配合 `Suspense` 保留旧内容**
+
+当搜索词变化触发 `Suspense` 数据请求时，把 `deferredQuery` 传给查询组件。新数据返回前，页面会继续展示上一次的结果，而不是立刻切回 `Loading...` 骨架屏。
+
+```tsx
+import { Suspense, useState, useDeferredValue } from 'react';
+
+function App() {
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const isStale = query !== deferredQuery;
+
+  return (
+    <div>
+      <input value={query} onChange={(e) => setQuery(e.target.value)} />
+      <Suspense fallback={<p>首次加载中...</p>}>
+        <div style={{ opacity: isStale ? 0.5 : 1 }}>
+          <SearchResults query="{deferredQuery}"/>
+        </div>
+      </Suspense>
+    </div>
+  );
+}
+```
+
+#### 四、核心对比
+
+**1. `useDeferredValue` vs `useTransition`**
+
+| 对比维度 | `useDeferredValue` | `useTransition` |
+| --- | --- | --- |
+| **控制对象** | 包裹**某个值**（`props` 或 `state`） | 包裹**触发更新的函数**（`setState`） |
+| **适用场景** | 无法修改状态更新代码（如值来自父组件 `props` 或第三方库） | 能直接控制 `setState` 的调用处 |
+| **加载状态** | 无内置状态，需手动判断 `value !== deferredValue` | 自带 `isPending` 布尔值 |
+
+**2. `useDeferredValue` vs 防抖（Debounce）/ 节流（Throttle）**
+
+- **防抖 / 节流**：依赖固定时间间隔（如 300ms），高性能设备也要白白等待；且主要用于**减少网络请求次数**，无法解决大列表渲染本身阻塞主线程的问题。
+- **`useDeferredValue`**：**无固定延迟**，完全由设备性能决定，快设备几乎无感，慢设备可随时中断渲染保证交互流畅；但它**不会减少网络请求**（只优化渲染调度）。
+
+#### 五、注意事项（踩坑点）
+
+1. **必须配合 `React.memo` 才有性能优化效果**：如果渲染耗时的子组件没有用 `memo` 包裹，父组件在 `query` 变化时依然会触发子组件同步重渲染，`useDeferredValue` 就失去了意义。
+2. **传入的值最好是原始值，或在渲染外创建的对象**：如果在渲染函数内部每次都新创建一个对象传给 `useDeferredValue({ query })`，每次引用都不同，会导致不必要的后台重复渲染。
+3. **不等于防抖请求**：如果子组件里在 `useEffect` 中发请求，快速输入时 `useDeferredValue` 并不会像防抖那样合并请求，减少接口频率仍需使用防抖。
+4. **注意 `isStale` 视觉反馈**：因为界面会短暂保留旧数据，通常建议用 `value !== deferredValue` 给列表加一点半透明效果，提示用户新内容正在更新中。
+### UseEffect
+
+#### 一、核心心智模型：纯函数、副作用与“同步”
+
+在写 `useEffect` 之前，先建立两个底层认知：
+
+1. **纯函数 vs 副作用函数**
+   - **纯函数**：相同输入永远得到相同输出，不对外界产生任何影响。React 的组件渲染过程（计算 JSX）必须是纯的。
+   - **副作用**：与 React 渲染之外的外部世界产生交互的行为，例如：网络请求、操作真实 DOM、定时器、绑定全局事件、WebSocket 订阅。
+2. **不要只把 `useEffect` 当生命周期**
+   - 过去常把 `useEffect` 类比为挂载/更新/卸载，但 React 官方更推荐的心智模型是：**与外部系统保持同步**。
+   - 每次渲染都有属于它自己的 `props`、`state` 和 `Effect`。`useEffect` 做的事情是：**当依赖的数据变了，先断开旧的同步（执行清理函数），再建立新的同步（执行 setup）**。
+
+#### 二、语法与执行流程
+
+```tsx
+import { useEffect } from 'react';
+
+useEffect(() => {
+  // 1. setup：建立同步（发请求、绑事件、开定时器）
+
+  return () => {
+    // 2. cleanup（可选）：断开同步（取消请求、解绑事件、清定时器）
+  };
+}, [dep1, dep2]); // 3. dependencies（可选）：依赖项数组
+```
+
+**三种依赖项的行为差异：**
+
+| 依赖项写法 | 执行时机 | 适用场景 |
+| --- | --- | --- |
+| **不传** | 每次组件渲染完成后都执行 | 极少使用，容易引发性能问题或死循环 |
+| **空数组 `[]`** | 仅在首次挂载后执行一次，卸载时清理 | 初始化数据、全局事件监听（如 `window.resize`） |
+| **指定依赖 `[a, b]`** | 首次挂载执行 + 每次 `a` 或 `b` 变化后执行 | 根据参数变化重新拉取数据、同步外部状态 |
+
+**真实的执行顺序（重点）：**
+1. 组件渲染并把 DOM **绘制到屏幕上之后**，`useEffect` 才会异步执行（因此不会阻塞浏览器首屏绘制）。
+2. 当依赖变化触发重渲染时：先渲染新 UI -> **执行上一次 Effect 返回的 `cleanup`** -> **执行本次的新 `setup`**。
+3. 组件卸载时：执行最后一次的 `cleanup`。
+
+#### 三、实战高频场景
+
+**1. 数据请求（带竞态条件处理）**
+
+快速切换 `userId` 时，前一个请求可能比后一个请求晚返回，导致页面显示旧数据。利用清理函数配合 `AbortController`（或布尔标记 `ignore`）可以彻底解决竞态问题：
+
+```tsx
+import { useEffect, useState } from 'react';
+
+function UserProfile({ userId }: { userId: string }) {
+  const [user, setUser] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function fetchUser() {
+      try {
+        const res = await fetch(`/api/users/${userId}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        setUser(data);
+      } catch (err: any) {
+        if (err.name !== 'AbortError') console.error(err);
+      }
+    }
+
+    fetchUser();
+
+    // userId 变化或组件卸载时，直接取消未完成的旧请求
+    return () => controller.abort();
+  }, [userId]);
+
+  return <div>{user ? user.name : '加载中...'}</div>;
+}
+```
+
+**2. 订阅外部事件与定时器**
+
+凡是“开启”或“绑定”的资源，都必须在清理函数中成对“关闭”或“解绑”，防止内存泄漏：
+
+```tsx
+useEffect(() => {
+  const handleResize = () => console.log(window.innerWidth);
+  window.addEventListener('resize', handleResize);
+
+  return () => {
+    window.removeEventListener('resize', handleResize);
+  };
+}, []);
+```
+
+#### 四、反模式：什么时候**不需要** `useEffect`？
+
+滥用 `useEffect` 是 React 开发中最常见的问题，以下两种情况**绝对不要用**：
+
+1. **根据现有 `props` 或 `state` 派生计算新数据**
+   - ❌ 错误：在 `useEffect` 里监听 `firstName` 和 `lastName`，然后 `setFullName`。这会多触发一次无意义的渲染。
+   - ✅ 正确：直接在渲染期间计算 `const fullName = firstName + ' ' + lastName;`。
+2. **处理用户的交互事件**
+   - ❌ 错误：点击提交按钮先 `setSubmitted(true)`，再在 `useEffect` 里监听 `submitted` 去发 POST 请求。
+   - ✅ 正确：直接把发请求的逻辑写在按钮的 `onClick` / `onSubmit` 事件处理函数里。
+
+> **判断口诀**：如果是因为**用户点了某个东西**触发的逻辑，放事件处理函数；如果是因为**组件显示在屏幕上**需要和外部保持同步，才放 `useEffect`。
+
+#### 五、常见踩坑点
+
+1. **严格模式（`<StrictMode>`）下执行两次**：开发环境下 React 会故意执行 `挂载 -> 清理 -> 再挂载`，专门用来暴露你漏写清理函数的 Bug，生产环境不会执行两次。
+2. **不能直接把 `async` 写在 `useEffect` 回调上**：`useEffect(async () => ...)` 会返回 `Promise`，而 React 要求返回值只能是清理函数或 `undefined`。必须在内部定义 `async` 函数再调用。
+3. **警惕对象/函数作为依赖导致的死循环**：每次渲染在组件内部新创建的对象 `{}` 或函数 `() => {}`，引用地址都会变。如果放进依赖数组，会导致 `useEffect` 每次渲染都重跑；如果里面又调用了 `setState`，就会直接死循环。
+4. **不要对依赖数组撒谎**：`setup` 里用到了哪些响应式值，就老老实实放进依赖数组。如果因为放进去导致频繁触发，应该用 `useCallback` / `useMemo`、函数式更新 `setCount(c => c + 1)`，或把静态常量移到组件外部来解决，而不是删掉依赖项。
 ## 组件篇
