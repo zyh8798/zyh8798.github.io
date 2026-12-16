@@ -1778,4 +1778,240 @@ useEffect(() => {
 2. **不能直接把 `async` 写在 `useEffect` 回调上**：`useEffect(async () => ...)` 会返回 `Promise`，而 React 要求返回值只能是清理函数或 `undefined`。必须在内部定义 `async` 函数再调用。
 3. **警惕对象/函数作为依赖导致的死循环**：每次渲染在组件内部新创建的对象 `{}` 或函数 `() => {}`，引用地址都会变。如果放进依赖数组，会导致 `useEffect` 每次渲染都重跑；如果里面又调用了 `setState`，就会直接死循环。
 4. **不要对依赖数组撒谎**：`setup` 里用到了哪些响应式值，就老老实实放进依赖数组。如果因为放进去导致频繁触发，应该用 `useCallback` / `useMemo`、函数式更新 `setCount(c => c + 1)`，或把静态常量移到组件外部来解决，而不是删掉依赖项。
+### UseLayoutEffect
+
+#### 一、核心概念：它是什么？解决什么问题？
+
+`useLayoutEffect` 是 `useEffect` 的一个特殊版本，两者的 API 签名完全一致，**唯一且最核心的区别在于执行时机**：
+
+- `useEffect`：在浏览器**完成画面绘制之后**异步执行。
+- `useLayoutEffect`：在 React 完成 DOM 更新之后、**浏览器真正把画面绘制到屏幕之前**同步执行。
+
+**它主要解决什么问题？—— 消除界面闪烁（Flicker）**
+如果你需要在组件渲染后读取真实 DOM 的尺寸或位置（例如 `getBoundingClientRect()`），并根据测量结果立刻修改位置或样式：
+- 用 `useEffect`：浏览器会先画一次“旧位置”，紧接着 `useEffect` 改状态重渲染，再画一次“新位置”，肉眼会看到明显的**画面跳动/闪烁**。
+- 用 `useLayoutEffect`：测量和重渲染都在浏览器绘制前同步完成，浏览器最终只会画一次“正确位置”，用户完全看不到闪烁。
+
+#### 二、基本语法与执行流程
+
+```tsx
+import { useLayoutEffect } from 'react';
+
+useLayoutEffect(() => {
+  // setup：DOM 已更新，但浏览器尚未绘制
+  return () => {
+    // cleanup：清理逻辑
+  };
+}, [dep1, dep2]);
+```
+
+**浏览器渲染流水线中的位置：**
+1. 状态变化，React 执行组件函数计算新的 JSX。
+2. React 将变更提交到真实 DOM。
+3. **执行 `useLayoutEffect`（同步阻塞）**。如果这里面触发了 `setState`，React 会立刻同步完成新一轮渲染和 DOM 更新。
+4. **浏览器将最终的 DOM 绘制到屏幕上**（用户看到画面）。
+5. 执行 `useEffect`（异步不阻塞）。
+
+#### 三、典型使用场景
+
+**动态测量 DOM 并调整位置（如 Tooltip / Popover 防溢出）**
+
+假设一个提示框默认显示在目标元素上方，但如果上方空间不够，就需要立刻翻转到下方：
+
+```tsx
+import { useState, useRef, useLayoutEffect } from 'react';
+
+function Tooltip({ targetRect, children }: { targetRect: DOMRect; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [tooltipHeight, setTooltipHeight] = useState(0);
+
+  // 在浏览器绘制前同步测量真实高度
+  useLayoutEffect(() => {
+    if (ref.current) {
+      const { height } = ref.current.getBoundingClientRect();
+      setTooltipHeight(height);
+    }
+  }, []);
+
+  // 根据测量出的高度决定放上面还是放下面
+  let tooltipY = targetRect.top - tooltipHeight;
+  if (tooltipY < 0) {
+    // 上方空间不足，翻转到目标元素下方
+    tooltipY = targetRect.bottom;
+  }
+
+  return (
+    <div
+      ref={ref}
+      style={{
+        position: 'fixed',
+        left: targetRect.left,
+        top: tooltipY,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+```
+
+#### 四、核心对比：`useLayoutEffect` vs `useEffect`
+
+| 对比维度 | `useLayoutEffect` | `useEffect` |
+| --- | --- | --- |
+| **执行时机** | DOM 更新后、**浏览器绘制前** | DOM 更新后、**浏览器绘制后** |
+| **执行方式** | **同步**执行（会阻塞浏览器绘制） | **异步**执行（不阻塞浏览器绘制） |
+| **性能影响** | 内部耗时过长会导致页面掉帧、白屏变久 | 性能友好，不影响首屏展示速度 |
+| **适用场景** | 读取 DOM 布局并同步修改样式、防动画/弹窗闪烁 | 网络请求、事件监听、定时器、埋点等绝大多数副作用 |
+
+#### 五、注意事项（踩坑点）
+
+1. **优先使用 `useEffect`**：官方明确建议，99% 的场景都应该先写 `useEffect`。只有当你**亲眼看到界面因为布局计算产生了闪烁**时，再把 `useEffect` 换成 `useLayoutEffect`。
+2. **严禁在里面写耗时逻辑或发网络请求**：因为它是同步阻塞渲染的，如果在里面做复杂计算，会直接卡住整个页面的绘制。
+3. **SSR（服务端渲染）报错警告**：在 Next.js 等服务端渲染框架中，服务端没有浏览器环境和真实 DOM，直接使用 `useLayoutEffect` 会在控制台报警告。常见解法：
+   - 尽量改用 `useEffect`；
+   - 或者通过状态判断仅在客户端挂载后再渲染该组件。
+### UseRef
+
+#### 一、核心概念：它是什么？解决什么问题？
+
+`useRef` 是 React 提供的一个用于**引用不需要参与渲染的值**的 Hook。它返回一个在整个组件生命周期内都保持不变的可变对象：`{ current: initialValue }`。
+
+它主要具备两个核心特性：
+1. **跨渲染持久化**：组件重新渲染时，普通局部变量（`let a = 0`）会被重新初始化，而 `useRef` 里的 `current` 值会一直保留。
+2. **修改不触发重渲染**：直接修改 `ref.current = xxx` 不会像 `setState` 那样触发组件重新渲染。
+
+因此，它最核心的两大用途是：
+- **直接操作真实 DOM 元素**（如聚焦输入框、滚动条定位、测量尺寸）。
+- **保存不需要展示在 UI 上的可变数据**（如定时器 ID、WebSocket 实例、上一次的 state 值）。
+
+#### 二、基本语法
+
+```tsx
+import { useRef } from 'react';
+
+const ref = useRef(initialValue);
+```
+
+- **参数**：`initialValue` 是 `ref.current` 的初始值，只在组件**首次渲染**时生效，后续渲染会被忽略。
+- **返回值**：一个只有一个属性的对象 `{ current: initialValue }`。
+
+**TypeScript 常用类型写法：**
+```tsx
+// 1. 绑定 DOM 元素（初始值必须传 null）
+const inputRef = useRef<HTMLInputElement>(null);
+
+// 2. 保存可变数据（如定时器 ID）
+const timerRef = useRef<number | null>(null);
+```
+
+#### 三、常见使用场景
+
+**1. 操作真实 DOM（以聚焦输入框为例）**
+
+把 `ref` 对象传给 JSX 标签的 `ref` 属性，React 会在 DOM 挂载后自动把真实 DOM 节点赋值给 `ref.current`，卸载时重置为 `null`。
+
+```tsx
+import { useRef } from 'react';
+
+function TextInput() {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  function handleFocus() {
+    // 直接调用原生 DOM 方法
+    inputRef.current?.focus();
+  }
+
+  return (
+    <div>
+      <input ref={inputRef} placeholder="点击按钮聚焦" />
+      <button onClick={handleFocus}>聚焦输入框</button>
+    </div>
+  );
+}
+```
+
+**2. 保存跨渲染的可变数据（以秒表定时器为例）**
+
+定时器 ID 不需要显示在页面上，放进 `useState` 会造成多余渲染，放进普通变量会在每次重渲染时丢失，放进 `useRef` 是最标准的解法：
+
+```tsx
+import { useState, useRef } from 'react';
+
+function Stopwatch() {
+  const [seconds, setSeconds] = useState(0);
+  const timerRef = useRef<number | null>(null);
+
+  function handleStart() {
+    if (timerRef.current !== null) return;
+    timerRef.current = window.setInterval(() => {
+      setSeconds((s) => s + 1);
+    }, 1000);
+  }
+
+  function handleStop() {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }
+
+  return (
+    <div>
+      <p>已计时：{seconds} 秒</p>
+      <button onClick={handleStart}>开始</button>
+      <button onClick={handleStop}>暂停</button>
+    </div>
+  );
+}
+```
+
+#### 四、核心对比：`useRef` vs `useState` vs 普通变量
+
+| 对比维度 | `useRef` | `useState` | 普通局部变量（`let`） |
+| --- | --- | --- | --- |
+| **跨渲染保留值** | ✅ 保留 | ✅ 保留 | ❌ 每次渲染重置 |
+| **修改是否触发重渲染** | ❌ 不触发 | ✅ 触发 | ❌ 不触发 |
+| **修改方式** | 同步直接修改 `ref.current = x` | 异步调度 `setState(x)` | 同步直接修改 |
+| **适用场景** | DOM 引用、定时器 ID、缓存非 UI 数据 | 需要在页面上展示和更新的数据 | 仅在当次渲染中使用的临时计算值 |
+
+#### 五、为什么用 `useRef` 而不是 `document.getElementById`？
+
+两者获取到的**底层都是同一个原生 DOM 节点**，没有任何功能区别，但 React 中必须优先使用 `useRef`，原因如下：
+
+1. **组件复用不冲突（最核心）**：
+   - 如果一个组件在页面上渲染了 3 次，写死 `id="my-input"` 会导致全局 ID 重复，`document.getElementById` 永远只能拿到第一个。
+   - `useRef` 是**组件实例级别的局部引用**，渲染 3 个组件就会各自独立维护自己的 `ref`，互不干扰。
+2. **与 React 生命周期自动同步**：
+   - React 会在 DOM 挂载后自动把节点赋给 `ref.current`，并在组件卸载时自动重置为 `null`，避免操作到已经销毁的“僵尸节点”。
+3. **性能更好**：
+   - `document.querySelector` 需要遍历整棵 DOM 树去查找；`useRef` 是直接持有对象引用，无需查找。
+4. **跨端与 SSR 兼容**：
+   - 在服务端渲染（Next.js）或 React Native 环境中根本不存在全局的 `document` 对象，直接调用会报错，而 `useRef` 是框架原生支持的。
+
+#### 六、拓展对比：React `useRef` vs Vue 3 `ref`
+
+虽然名字里都有 `ref`，且都能用来绑定 DOM，但两者在**数据响应式**上的定位完全不同：
+
+| 对比维度 | React `useRef` | Vue 3 `ref` |
+| --- | --- | --- |
+| **是否具备响应式** | ❌ **非响应式**，修改 `.current` **不会**触发视图更新 | ✅ **响应式**，修改 `.value` **会**自动触发视图更新 |
+| **访问属性** | 始终通过 `xxx.current` 读写 | JS 中通过 `xxx.value` 读写，模板 `<template>` 中自动解包 |
+| **核心定位** | 仅用于**操作 DOM** 或 **保存不参与渲染的变量**（视图更新靠 `useState`） | 身兼两职：既用于**定义响应式状态**（等价于 React 的 `useState`），也用于**绑定 DOM**（Vue 3.5+ 推荐用 `useTemplateRef` 区分） |
+| **DOM 绑定写法** | `<input ref={inputRef} />` | `<input ref="inputRef" />`（变量名需与字符串一致） |
+
+> **一句话区分**：Vue 的 `ref` 约等于 React 的 **`useState` + `useRef`**；而在 React 里，想更新画面用 `useState`，不想更新画面只存引用才用 `useRef`。
+
+#### 七、注意事项（踩坑点）
+
+1. **不要在渲染期间读写 `ref.current`**：
+   - 组件渲染过程必须是纯函数。如果在渲染逻辑中直接写 `ref.current = ref.current + 1` 或把 `ref.current` 直接渲染到 JSX 里，会导致界面展示不可预测。
+   - **正确做法**：只在**事件处理函数**或 **`useEffect` / `useLayoutEffect`** 中读写 `ref.current`。
+2. **不要把需要更新 UI 的数据只放在 `useRef` 里**：
+   - 改了 `ref.current` 视图不会变。只要这个值需要反映在屏幕上，就必须用 `useState`。
+3. **给子组件传递 `ref`（React 18 vs React 19）**：
+   - **React 18 及之前**：不能直接给自定义函数组件传 `ref`，子组件必须用 `forwardRef` 包裹。
+   - **React 19**：函数组件可以直接把 `ref` 当作普通 `props` 接收（`function MyInput({ ref }) { ... }`），不再需要 `forwardRef`。
+4. **避免在初始值里直接执行耗时函数**：
+   - `useRef(createExpensiveObj())` 虽然只用一次返回值，但每次组件重渲染时 `createExpensiveObj()` 依然会被执行一遍。如果初始化开销大，可以先传 `null`，再在需要时懒初始化。
 ## 组件篇
