@@ -2014,4 +2014,259 @@ function Stopwatch() {
    - **React 19**：函数组件可以直接把 `ref` 当作普通 `props` 接收（`function MyInput({ ref }) { ... }`），不再需要 `forwardRef`。
 4. **避免在初始值里直接执行耗时函数**：
    - `useRef(createExpensiveObj())` 虽然只用一次返回值，但每次组件重渲染时 `createExpensiveObj()` 依然会被执行一遍。如果初始化开销大，可以先传 `null`，再在需要时懒初始化。
+### UseImperativeHandle
+
+#### 一、核心概念：它是什么？解决什么问题？
+
+`useImperativeHandle` 是 React 提供的一个用于**自定义暴露给父组件的 `ref` 内容**的 Hook。
+
+可以简单理解为：
+
+```text
+父组件创建遥控器
+        ↓
+把遥控器交给子组件
+        ↓
+子组件决定遥控器有哪些按钮
+        ↓
+父组件按下遥控器按钮
+        ↓
+子组件执行内部真正的操作
+```
+
+对应关系：
+
+- `useRef`：保存遥控器
+- `<Child ref={childRef}>`：把遥控器交给子组件
+- `useImperativeHandle`：给遥控器安装按钮
+- `childRef.current?.plus()`：按下遥控器上的按钮
+
+它的作用是**收权与封装**：子组件可以选择只暴露几个方法，而不是让父组件直接操作子组件内部的 DOM 或状态。
+
+#### 二、基本语法与箭头函数返回对象
+
+```tsx
+useImperativeHandle(ref, createHandle, dependencies);
+```
+
+- **`ref`**：父组件传给子组件的 `ref`
+- **`createHandle`**：创建暴露对象的函数
+- **`dependencies`**：可选依赖项数组（依赖项发生变化时，暴露对象会重新生成）
+
+```tsx
+useImperativeHandle(
+  ref,
+  () => ({
+    plus,
+    subTract,
+  }),
+  [plus, subTract],
+);
+```
+
+**箭头函数返回对象的两种等价写法：**
+
+- 手动写 `return`（最直观，不易混淆）：
+  ```tsx
+  useImperativeHandle(ref, () => {
+    return {
+      plus,
+      subTract,
+    };
+  });
+  ```
+- 省略 `return`（隐式返回表达式）：
+  ```tsx
+  useImperativeHandle(ref, () => ({
+    plus,
+    subTract,
+  }));
+  ```
+
+规则对照：
+- `() => { ... }`：花括号是函数执行区块
+- `() => (...)`：小括号里是被返回的表达式
+- `() => ({ ... })`：小括号里是一个对象表达式（如 `() => 123` 等价于 `() => { return 123; }`）
+
+#### 三、React 19 与 React 18 写法差异
+
+**1. React 19**
+
+可以直接从 props 接收 `ref`：
+
+```tsx
+function Child({ ref }: { ref: React.Ref<ChildHandle> }) {
+  useImperativeHandle(ref, () => ({
+    plus,
+    subTract,
+  }));
+}
+```
+
+**2. React 18 及更早版本**
+
+需要使用 `forwardRef`：
+
+```tsx
+import { forwardRef, useImperativeHandle } from "react";
+
+const Child = forwardRef<ChildHandle>((props, ref) => {
+  useImperativeHandle(ref, () => ({
+    plus,
+    subTract,
+  }));
+
+  return <div>子组件</div>;
+});
+```
+
+#### 四、完整计数器示例与 TypeScript 类型拆解
+
+**定义遥控器功能（`plus` 增加、`subTract` 减少）：**
+
+```tsx
+interface ChildHandle {
+  plus: () => void;
+  subTract: () => void;
+}
+```
+
+**父组件：**
+
+```tsx
+import { useRef } from "react";
+
+function Father() {
+  // 创建遥控器
+  const childRef = useRef<ChildHandle>(null);
+
+  return (
+    <>
+      <h2>父组件</h2>
+
+      {/* 点击时读取遥控器并调用子组件方法 */}
+      <button onClick={() => childRef.current?.plus()}>
+        父组件让子组件加一
+      </button>
+
+      <button onClick={() => childRef.current?.subTract()}>
+        父组件让子组件减一
+      </button>
+
+      {/* 把遥控器交给子组件 */}
+      <Child ref="{childRef}"/>
+    </>
+  );
+}
+```
+
+**子组件：**
+
+```tsx
+import { useImperativeHandle, useState } from "react";
+
+function Child({ ref }: { ref: React.Ref<ChildHandle> }) {
+  const [count, setCount] = useState(0);
+
+  const plus = () => {
+    setCount((oldCount) => oldCount + 1);
+  };
+
+  const subTract = () => {
+    setCount((oldCount) => oldCount - 1);
+  };
+
+  // 给父组件传来的遥控器安装按钮
+  useImperativeHandle(ref, () => {
+    return {
+      plus,
+      subTract,
+    };
+  });
+
+  return (
+    <div>
+      <h2>子组件</h2>
+
+      {/* 直接绑定现成函数 */}
+      <button onClick={plus}>子组件加一</button>
+
+      <h3>{count}</h3>
+
+      <button onClick={subTract}>子组件减一</button>
+    </div>
+  );
+}
+```
+
+**执行链路与 TypeScript 类型拆解：**
+
+```text
+父组件创建遥控器 → 交给子组件 → 子组件安装按钮 → 父组件点击 → 子组件执行内部方法
+```
+
+- `{ ref }`：解构 props，等价于 `props.ref`。
+- `: { ref: React.Ref<ChildHandle> }`：约束参数对象必须包含 `ref`，且其承载的数据符合 `ChildHandle`。
+- `useRef<ChildHandle>(null)`：初始无遥控器对象；就绪后 `childRef.current` 具备方法拼写、参数、返回值提示，未暴露方法不可调用。
+
+#### 五、事件绑定规则、更新机制与生命周期坑点
+
+**1. 事件绑定规则（区分函数本身与调用）**
+
+| 写法 | 行为与适用场景 | 评价 |
+| --- | --- | --- |
+| `onClick={plus}` | 渲染时绑定函数，点击时调用 `plus()`；适合无参、无额外判断的现成函数 | ✅ 推荐 |
+| `onClick={() => childRef.current?.plus()}` | 渲染时绑定箭头函数，点击时判空并调用；适合遥控器、传参（如 `() => deleteItem(10)`）、额外逻辑 | ✅ 推荐 |
+| `onClick={plus()}` | 渲染时立刻执行 `plus()`，不是点击触发 | ❌ 错误 |
+| `onClick={() => plus}` | 点击时只返回函数引用，没有执行 | ❌ 易混错误 |
+| `onClick={childRef.current?.plus}` | 渲染时读取一次遥控器，首屏可能为 `null` | ⚠️ 不推荐 |
+
+**2. 数字连续更新问题**
+
+快速连续操作时，直接 `setCount(count + 1)` / `setCount(count - 1)` 可能读到过期数字；应使用函数式更新：
+
+```tsx
+const plus = () => {
+  setCount((oldCount) => oldCount + 1);
+};
+
+const subTract = () => {
+  setCount((oldCount) => oldCount - 1);
+};
+```
+
+**3. 重新渲染 vs 重新挂载**
+
+- **重新渲染**：父组件重绘时，若子组件位置与类型不变，`count` 保留当前值，`useState(0)` 的 `0` 只在首次挂载生效。
+- **重新挂载**：条件移除后重建、组件类型变化或 React 无法识别原位置时，子组件重建，`count` 会回到 `0`（这通常是重新挂载导致，不是 `useRef` 清空）。
+
+#### 六、使用边界与 Vue 3 对比
+
+**适合 vs 不适合：**
+
+- **适合**：聚焦输入框、清空表单、滚动到指定位置、播放/暂停视频、重置表单内部状态、调用第三方组件方法、父组件执行子组件无法直接表达的操作。
+- **不适合**：单纯传数据、控制显隐状态（优先 `<Modal open={isOpen} />` 而非 `childRef.current?.openModal()`）、启用/禁用组件、仅随外部值渲染。
+
+**Vue 3 `defineExpose` 对比：**
+
+| 对比维度 | React `useImperativeHandle` | Vue 3 `defineExpose` |
+| --- | --- | --- |
+| **暴露内部属性** | `useImperativeHandle` | `defineExpose` |
+| **子组件默认暴露程度** | 默认不暴露 | 默认不暴露 |
+| **父组件保存引用** | `useRef` | 模板 Ref |
+| **父组件调用** | `childRef.current?.myMethod()` | `childRef.value?.myMethod()` |
+| **暴露内容** | 方法和只读对象 | 暴露属性和方法 |
+| **类型约束** | `useRef<ChildHandle>(null)` | TypeScript 组件类型约束 |
+| **更新机制** | 手动通过依赖项更新句柄 | 根据响应式系统自动更新 |
+
+#### 七、注意事项清单
+
+1. 不要过度使用 `ref`，优先使用 `props` 和声明式数据流。
+2. 暴露时只提供必要方法，不要暴露真实 DOM 或内部状态。
+3. 使用函数式更新避免旧值问题。
+4. 添加依赖项避免闭包拿到旧值。
+5. 使用 TypeScript 定义暴露句柄。
+6. 父组件调用遥控器时优先使用箭头函数。
+7. 区分组件重新渲染和组件重新挂载。
+8. 区分函数本身（`plus`）与函数调用（`plus()`）。
 ## 组件篇
