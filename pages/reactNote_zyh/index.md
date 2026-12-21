@@ -2269,4 +2269,207 @@ const subTract = () => {
 6. 父组件调用遥控器时优先使用箭头函数。
 7. 区分组件重新渲染和组件重新挂载。
 8. 区分函数本身（`plus`）与函数调用（`plus()`）。
+### UseContext
+
+#### 一、核心概念：它是什么？解决什么问题？
+
+`useContext` 是 React 提供的**跨层级共享数据**的 Hook。
+
+平时父组件给孙组件传数据，必须一层一层通过 `props` 往下递（俗称 **prop drilling / 属性透传**），中间的父组件明明不用这个数据，也得当“二传手”。
+
+用 `useContext` 之后，可以直接建立一条“广播通道”：
+
+```text
+爷爷组件（创建并广播 Context）
+        ↓  跳过中间层手动传 props
+父亲组件（可直接 useContext 读取/修改）
+        ↓
+孙子组件（可直接 useContext 读取/修改）
+```
+
+对应关系：
+
+- `createContext`：创建频道
+- `<ThemeContext value={...}>`（React 19）/ `<ThemeContext.Provider value={...}>`（React 18）：发射信号，提供数据
+- `useContext(ThemeContext)`：打开收音机，读取并订阅数据
+
+#### 二、基本语法与 React 18 / 19 写法差异
+
+```tsx
+import { createContext, useContext } from 'react';
+
+// 1. 创建 Context（通常在组件外部创建）
+const ThemeContext = createContext(defaultValue);
+
+// 2. 在上层组件提供数据
+// React 19 新写法（推荐）：
+<ThemeContext value={{ theme, setTheme }}>
+  <Father />
+</ThemeContext>
+
+// React 18 及之前写法：
+<ThemeContext.Provider value={{ theme, setTheme }}>
+  <Father />
+</ThemeContext.Provider>
+
+// 3. 在任意后代组件读取数据
+const themeContext = useContext(ThemeContext);
+```
+
+- **参数**：`createContext` 返回的 Context 对象本身（不是里面的 `value`）。
+- **返回值**：距离当前组件最近的**上层** Provider 提供的 `value`；如果外层没有包裹 Provider，则返回 `createContext(defaultValue)` 里的默认值。
+- **自动更新**：一旦 Provider 的 `value` 发生变化，所有调用了 `useContext(ThemeContext)` 的后代组件都会自动重新渲染。
+
+> **补充（React 19）**：除了 `useContext`，React 19 还新增了 `use(ThemeContext)`，效果类似，但 `use()` 可以在 `if` / 循环等条件语句里调用，而 `useContext` 必须遵循 Hook 规则写在组件顶层。
+
+#### 三、完整主题切换示例（本次练习代码）
+
+通过 `ThemeContext` 同时共享当前主题色 `theme` 和修改函数 `setTheme`，让父组件和孙组件都能直接读取并切换背景色：
+
+```tsx
+import React, { useState, useContext } from "react";
+
+interface ThemeContextType {
+  theme: string;
+  setTheme: (theme: string) => void;
+}
+
+// 初始值先用类型断言占位（前提是确保使用处都被 Provider 包裹）
+const ThemeContext = React.createContext<ThemeContextType>(
+  {} as ThemeContextType,
+);
+
+const UseContextDemo = () => {
+  const [theme, setTheme] = useState("lightblue");
+  return (
+    <>
+      <h1>UseContextDemo</h1>
+      <hr />
+      {/* React 19 可直接用 <ThemeContext value={...}> */}
+      <ThemeContext value={{ theme, setTheme }}>
+        <Father />
+      </ThemeContext>
+    </>
+  );
+};
+
+const Child = () => {
+  const themeContext = useContext(ThemeContext);
+  const style: React.CSSProperties = {
+    width: "200px",
+    height: "200px",
+    border: "1px solid #000",
+    borderRadius: "6px",
+    textAlign: "center",
+    lineHeight: "200px",
+    backgroundColor: themeContext.theme,
+    marginBottom: "20px",
+  };
+  return (
+    <>
+      <div style={style}>
+        我是孙组件
+        <button
+          onClick={() =>
+            themeContext.setTheme(
+              themeContext.theme === "lightblue" ? "darkgray" : "lightblue",
+            )
+          }
+        >
+          切换
+        </button>
+      </div>
+    </>
+  );
+};
+
+const Father = () => {
+  const themeContext = useContext(ThemeContext);
+  const style: React.CSSProperties = {
+    width: "200px",
+    height: "200px",
+    border: "1px solid #000",
+    borderRadius: "6px",
+    textAlign: "center",
+    lineHeight: "200px",
+    backgroundColor: themeContext.theme,
+    marginBottom: "20px",
+  };
+  return (
+    <>
+      <div style={style}>
+        我是父组件
+        <button
+          onClick={() =>
+            themeContext.setTheme(
+              themeContext.theme === "lightblue" ? "darkgray" : "lightblue",
+            )
+          }
+        >
+          切换
+        </button>
+      </div>
+
+      <Child />
+    </>
+  );
+};
+
+export default UseContextDemo;
+```
+
+**执行链路：**
+
+```text
+点击任意“切换”按钮
+        ↓
+调用 themeContext.setTheme(...)
+        ↓
+更新 UseContextDemo 里的 theme 状态
+        ↓
+ThemeContext 的 value 变化
+        ↓
+Father 和 Child 同时重新渲染，背景色同步切换
+```
+
+#### 四、本次练习踩坑：为什么 `style` 里写 `textAlign: "center"` 会报错？
+
+如果在组件里直接这样写：
+
+```tsx
+const style = {
+  width: "200px",
+  textAlign: "center",
+};
+return <div style={style}>我是孙组件</div>; // ❌ ts(2322)
+```
+
+**推断过程（TypeScript 类型拓宽）：**
+1. `const style = { ... }` 单独定义且**没标类型**，虽然用了 `const`，但对象属性依然可变，TS 会把 `"center"` **拓宽成 `string`**。
+2. 传给 `<div style={style}>` 时，React 要求 `style` 符合 `React.CSSProperties`，而 `textAlign` 只允许固定字面量联合类型（`"left" | "center" | "right" | ...`），不接受任意 `string`。
+3. 同时没标类型时，属性名拼写错误（如 `broder`、`borerRadius`）也不会在定义处立刻报错。
+
+**三种解决方式：**
+- **推荐**：显式标注类型 `const style: React.CSSProperties = { ... }`（既防类型拓宽，又能抓拼写错误）。
+- 给单个属性加断言：`textAlign: "center" as const`。
+- 直接内联写在 JSX 上：`<div style={{ textAlign: "center" }}>`（触发上下文类型推断）。
+
+#### 五、拓展对比：React `useContext` vs Vue 3 `provide / inject`
+
+| 对比维度 | React `useContext` | Vue 3 `provide / inject` |
+| --- | --- | --- |
+| **提供数据** | `<Ctx value={...}>` / `<Ctx.Provider value={...}>` | `provide('key', value)` |
+| **读取数据** | `useContext(Ctx)` | `inject('key', defaultValue)` |
+| **修改共享数据** | 通常连同 `setState` 函数一起放进 `value` | 传入响应式 `ref` / `reactive` 或修改方法 |
+| **嵌套覆盖** | 内层 Provider 会覆盖外层 Provider（就近原则） | 子组件再次 `provide` 同名 key 会覆盖上层 |
+| **类型安全** | 依赖 `createContext<T>(...)` 泛型约束 | 配合 `InjectionKey<T>` 实现类型推导 |
+
+#### 六、注意事项（踩坑清单）
+
+1. **必须在 Provider 内部消费**：`useContext` 只能读取**组件树上层**的 Provider；如果放在同一层或外层，只能拿到 `createContext` 的默认值。
+2. **`{} as ThemeContextType` 的风险**：这种断言只是骗过 TS 编译器。如果某个组件忘了包在 `<ThemeContext>` 里，运行时调用 `themeContext.setTheme()` 会直接报错（`undefined is not a function`）。更严谨的做法是默认值传 `null`，再配合自定义 Hook 判空报错。
+3. **就近原则（嵌套覆盖）**：如果外层和内层同时包了同一个 `ThemeContext`，组件会拿到**离自己最近的那一层** `value`。
+4. **性能注意（`value` 引用变化）**：`<ThemeContext value={{ theme, setTheme }}>` 每次父组件重渲染都会创建新对象，导致所有消费该 Context 的子组件都跟着重渲染。项目变大后，可以用 `useMemo` 包裹 `value`，或把高频变化和低频变化的数据拆成多个 Context。
+5. **不要把所有状态都塞进 Context**：简单的父子传值依然优先用 `props`；只有**主题、当前登录用户、语言设置、全局配置**这类真正需要跨多层共享的数据才用 `useContext`。
+6. **区分 React 18 / 19**：React 19 可以直接写 `<ThemeContext value={...}>`；如果团队项目还是 React 18，必须写 `<ThemeContext.Provider value={...}>`。
 ## 组件篇
