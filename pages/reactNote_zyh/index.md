@@ -2472,4 +2472,229 @@ return <div style={style}>我是孙组件</div>; // ❌ ts(2322)
 4. **性能注意（`value` 引用变化）**：`<ThemeContext value={{ theme, setTheme }}>` 每次父组件重渲染都会创建新对象，导致所有消费该 Context 的子组件都跟着重渲染。项目变大后，可以用 `useMemo` 包裹 `value`，或把高频变化和低频变化的数据拆成多个 Context。
 5. **不要把所有状态都塞进 Context**：简单的父子传值依然优先用 `props`；只有**主题、当前登录用户、语言设置、全局配置**这类真正需要跨多层共享的数据才用 `useContext`。
 6. **区分 React 18 / 19**：React 19 可以直接写 `<ThemeContext value={...}>`；如果团队项目还是 React 18，必须写 `<ThemeContext.Provider value={...}>`。
+### UseMemo & React.memo
+
+#### 一、核心概念：它们分别缓存什么？
+
+在 React 中，只要父组件的状态发生变化重新渲染，**默认会连带执行组件内部的全部计算，并重新渲染所有子组件**（哪怕相关数据根本没变）。
+
+`React.memo` 和 `useMemo` 就是用来做**跳过多余工作**的两个性能优化工具：
+
+| 工具 | 缓存对象 | 一句话理解 |
+| --- | --- | --- |
+| **`React.memo`** | **整个组件** | 只要传入的 `props` 没变，就跳过子组件重新渲染 |
+| **`useMemo`** | **计算结果（值）** | 只要依赖项没变，就复用上次算好的值，不重跑计算函数 |
+
+#### 二、基本语法
+
+**1. `React.memo`（包裹组件）**
+
+```tsx
+import React from 'react';
+
+// 默认会对新旧 props 做浅比较（Object.is）
+const UserCard = React.memo((props: { user: User }) => {
+  return <div>{props.user.name}</div>;
+});
+```
+
+- **可选第二参数**：`React.memo(Component, (prevProps, nextProps) => boolean)`，自定义比较函数（返回 `true` 表示相同、跳过渲染；返回 `false` 表示需要重新渲染）。
+
+**2. `useMemo`（缓存计算结果）**
+
+```tsx
+import { useMemo } from 'react';
+
+const total = useMemo(() => {
+  // 只有依赖项 goods 变化时，才会重新执行这里的计算
+  return goods.reduce((sum, item) => sum + item.price * item.count, 0);
+}, [goods]);
+```
+
+- **参数**：
+  - `calculateValue`：无参纯计算函数，返回要缓存的值。
+  - `dependencies`：依赖项数组；任意一项变化时重新计算。
+- **返回值**：计算函数的返回值（首次渲染执行一次，后续依赖不变直接返回缓存值）。
+
+#### 三、完整示例（本次练习代码）
+
+包含两个对照场景：
+1. **`Father` + `UserCard`（`React.memo`）**：输入框 `value` 变化时，由于 `user` 没变，`UserCard` 不会重新渲染；点击“修改user”创建新对象后，`UserCard` 才会重新渲染。
+2. **`App` 购物车总价（`useMemo`）**：输入搜索词 `search` 触发父组件重渲染时，由于 `goods` 没变，`total` 不会重新计算（控制台不会打印 `"total"`）；只有点 `+` / `-` 改数量时才会重新计算。
+
+> 注：示例中已将个人地址、手机号替换为占位信息。
+
+```tsx
+import React, { useState, useMemo } from "react";
+
+function UseMemoDemo() {
+  return (
+    <>
+      <h1>useMemoDemo</h1>
+      <Father />
+      <br />
+      <App />
+    </>
+  );
+}
+
+interface User {
+  name: string;
+  address: string;
+  phone: number;
+}
+
+// 1. React.memo：props.user 引用没变时跳过重新渲染
+const UserCard = React.memo((props: { user: User }) => {
+  console.log("子组件重新渲染");
+  const { name, address, phone } = props.user;
+  const styles: React.CSSProperties = {
+    borderRadius: "6px",
+    backgroundColor: "lightgreen",
+    textAlign: "center",
+    width: "fit-content",
+    height: "fit-content",
+    color: "black",
+    padding: "20px 40px",
+    marginTop: "20px",
+  };
+  return (
+    <div style={styles}>
+      <p>{name}</p>
+      <p>{address}</p>
+      <p>{phone}</p>
+    </div>
+  );
+});
+
+const Father = () => {
+  const [value, setValue] = useState("");
+  const [user, setUser] = useState<User>({
+    name: "张三",
+    address: "某市某区某小区1栋101",
+    phone: 13800000000,
+  });
+
+  return (
+    <>
+      <h1>父组件</h1>
+      {/* 展开生成新对象，引用变化 -> 触发 UserCard 重渲染 */}
+      <button onClick={() => setUser({ ...user, name: "李四" })}>
+        修改user
+      </button>
+      {/* 输入框变化 -> 仅 Father 重渲染，UserCard 跳过 */}
+      <input
+        type="text"
+        onChange={(e) => setValue(e.target.value)}
+        value={value}
+      />
+      <UserCard user={user} />
+    </>
+  );
+};
+
+// 2. useMemo：缓存购物车总价计算
+function App() {
+  const [search, setSearch] = useState("");
+  const [goods, setGoods] = useState([
+    { id: 1, name: "苹果", price: 10, count: 1 },
+    { id: 2, name: "香蕉", price: 20, count: 1 },
+    { id: 3, name: "橘子", price: 30, count: 1 },
+  ]);
+
+  const handleAdd = (id: number) => {
+    setGoods(
+      goods.map((item) =>
+        item.id === id ? { ...item, count: item.count + 1 } : item,
+      ),
+    );
+  };
+
+  const handleSub = (id: number) => {
+    setGoods(
+      goods.map((item) =>
+        item.id === id ? { ...item, count: item.count - 1 } : item,
+      ),
+    );
+  };
+
+  // 搜索框变化时不会重新打印 "total"，只有 goods 变化才重新计算
+  const total = useMemo(() => {
+    console.log("total");
+    return goods.reduce((sum, item) => sum + item.price * item.count, 0);
+  }, [goods]);
+
+  return (
+    <div>
+      <h1>父组件</h1>
+      <input
+        type="text"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      <table border={1} cellPadding={5} cellSpacing={0}>
+        <thead>
+          <tr>
+            <th>商品名称</th>
+            <th>商品价格</th>
+            <th>商品数量</th>
+          </tr>
+        </thead>
+        <tbody>
+          {goods.map((item) => (
+            <tr key={item.id}>
+              <td>{item.name}</td>
+              <td>{item.price * item.count}</td>
+              <td>
+                <button onClick={() => handleAdd(item.id)}>+</button>
+                <span>{item.count}</span>
+                <button onClick={() => handleSub(item.id)}>-</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h2>总价：{total}</h2>
+    </div>
+  );
+}
+
+export default UseMemoDemo;
+```
+
+#### 四、本次练习踩坑：没包 `React.memo`，子组件居然也没重渲染？
+
+原因是 **Vite + React 19 新模板默认开启了 React Compiler（`babel-plugin-react-compiler`）**：
+
+```ts
+// vite.config.ts
+plugins: [
+  react(),
+  babel({ presets: [reactCompilerPreset()] }), // 自动注入缓存逻辑
+],
+```
+
+- 编译器在编译时会自动分析依赖：发现 `Father` 里的 `<UserCard user={user} />` 只依赖 `user`，于是在 `value` 变化时直接复用了上次的组件元素，相当于**自动帮你做了 `React.memo` / `useMemo`**。
+- **想手动复现优化前后的对比效果**，有两种做法：
+  1. **只关当前组件（推荐）**：在函数第一行加 `"use no memo";`。
+  2. **全局关闭**：注释掉 `vite.config.ts` 里的 `babel({ presets: [reactCompilerPreset()] })` 并重启 dev 服务。
+- **学习意义**：虽然开启 React Compiler 的新项目里不用手动到处包 `React.memo` / `useMemo`，但在老项目（如 React 18）和面试中依然必须掌握它们的原理与用法。
+
+#### 五、拓展对比：React `useMemo` vs Vue 3 `computed`
+
+| 对比维度 | React `useMemo` | Vue 3 `computed` |
+| --- | --- | --- |
+| **依赖收集** | 手动写在第二个参数 `[goods]` 数组里 | 自动追踪响应式依赖 |
+| **返回值** | 直接返回计算结果（如数字 `total`） | 返回一个只读 `ComputedRef`，JS 中需 `.value` |
+| **主要定位** | 性能优化（缓存昂贵计算或稳定引用） | 声明派生状态 + 自动缓存 |
+| **是否需要依赖数组** | ✅ 必须显式传入 | ❌ 无需手动传入 |
+
+#### 六、注意事项（踩坑清单）
+
+1. **`React.memo` 是浅比较（Shallow Compare）**：
+   - 传基本类型（string / number / boolean）直接比值；
+   - 传**对象 / 数组 / 函数**时比较的是**引用地址**。如果父组件每次渲染都新建 `{}` 或 `() => {}`，`React.memo` 会直接失效（这时才需要搭配 `useMemo` / `useCallback` 稳定引用）。
+2. **`useMemo` 不要滥用**：`useMemo` 本身也有存储和对比依赖的开销，像简单的 `a + b`、几条数据的 `.reduce()` 没必要处处包；真正适合用在**大数据量筛选/排序/汇总**或**需要稳定引用地址传给 `React.memo` 子组件 / `useEffect` 依赖**的场景。
+3. **修改对象状态要返回新引用**：像示例里 `setUser({ ...user, name: "李四" })` 展开生成新对象，`React.memo` 才能识别到 `props` 变了并重新渲染；直接改原对象属性再传回去不会触发更新。
+4. **不要对依赖数组撒谎**：计算函数里用到了哪些状态/props，就要完整写进依赖数组，否则会读到旧值（闭包陷阱）。
 ## 组件篇
